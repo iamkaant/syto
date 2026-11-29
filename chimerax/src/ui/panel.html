@@ -167,6 +167,7 @@
   .band.marginal { background: #c88214; }
   .band.edge { background: #c83228; }
   .lim { color: var(--muted); font-size: 11px; }
+  #status.foot { margin-top: 14px; opacity: 0.75; }
   .legend { font-size: 11px; color: var(--muted); margin: 4px 0 0; }
   .legend span { margin-right: 10px; white-space: nowrap; }
 </style>
@@ -174,8 +175,6 @@
 <body>
 
 <h1>Hit Picking Handbook</h1>
-
-<div id="status" class="card tiny muted">Connecting&hellip;</div>
 
 <div class="row host-chimerax" style="gap:6px;margin-bottom:4px">
   <button class="primary" onclick="hp('analyze')">Analyse pose</button>
@@ -265,6 +264,8 @@ hides only what this put on screen, not anything you displayed yourself."
 
 </div><!-- /col -->
 </div><!-- /grid -->
+
+<div id="status" class="card tiny muted foot">Connecting&hellip;</div>
 
 <script>
 // ---------------------------------------------------------------- bridge
