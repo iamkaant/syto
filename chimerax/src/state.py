@@ -34,7 +34,18 @@ class HitPickState:
 
     @property
     def ready(self):
-        return self.context is not None
+        """Prepared AND still pointing at models that exist.
+
+        A deleted model keeps answering attribute access in ChimeraX, so
+        this has to ask whether it is still in the session rather than
+        whether the reference is None.
+        """
+        if self.context is None:
+            return False
+        rec = self.receptor_model
+        if rec is not None and getattr(rec, "id", None) is None:
+            return False
+        return True
 
     def atom_index(self, atom):
         """Index of a ChimeraX Atom in the analysed system, or None.
