@@ -380,6 +380,13 @@ def _redraw(session, st):
         render.clear_groups(session, render.CLASH_KINDS)
     if st.options.show_strain_labels and st.options.annotate_atom_values is False:
         render.label_strain(session, st.result.strain, st.all_atoms)
+    # ChimeraX draws a pseudobond only when both of its atoms are displayed,
+    # and a protein opens as a cartoon with no atoms shown - so without this
+    # most lines are computed, labelled, and never drawn. `hitpick reveal
+    # false` turns it off and puts the atoms back.
+    if st.options.reveal_partners:
+        render.reveal_partners(session, st.result.interactions, st.all_atoms,
+                               show=True)
     render.draw_stranded(session, st.result.unsatisfied, st.all_atoms)
     render.label_stranded(session, st.result.unsatisfied, st.all_atoms)
 

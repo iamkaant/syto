@@ -41,7 +41,7 @@ class Options:
                  show_scale=True, hover_detail=True, line_width=0.075,
                  handbook_on_click=True,
                  annotate_atom_values=False, use_active_learning=False,
-                 reveal_partners=False, detect_unsatisfied=True,
+                 reveal_partners=True, detect_unsatisfied=True,
                  stranded_donors=True, stranded_acceptors=False):
         # Which stranded atoms are reported. Donors by default and
         # acceptors not: an unpaired buried N-H or O-H is nearly always a

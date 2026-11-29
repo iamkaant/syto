@@ -338,7 +338,11 @@ def main():
         check(r["scrollers"] in ([], ["page"]),
               "exactly one thing scrolls: %s" % (r["scrollers"] or ["nothing"]))
         # The controls that only existed as typed commands until now.
-        check(r["controls"] == [["opt-reveal", "checkbox", "false"],
+        # reveal is ON by default: ChimeraX will not draw a pseudobond
+        # unless both of its atoms are displayed, and a protein opens as a
+        # cartoon with none of them shown, so without it most interaction
+        # lines were computed, labelled, and never drawn.
+        check(r["controls"] == [["opt-reveal", "checkbox", "true"],
                                 ["opt-autoexplain", "checkbox", "true"],
                                 ["opt-width", "range", "0.075"]],
               "reveal, autoexplain and line width are on screen and reflect "
