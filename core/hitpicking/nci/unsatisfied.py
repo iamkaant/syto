@@ -42,6 +42,17 @@ DHA_MIN = 110.0           # D-H...A angle, lenient
 METAL_MAX = 2.8           # acceptor...metal
 SPHERE_POINTS = 96
 
+# Where a water could sit, and how it has to be pointed.
+WATER_D = 2.90            # donor/acceptor...water O, the ideal H-bond
+WATER_DHA_MIN = 120.0     # D-H...O(water); the same cutoff the detectors use
+WATER_LP_MIN = 90.0       # X-A...O(water): on the lone-pair side of the acceptor
+# How close a placed water may come to an atom that is not its partner.
+# First-shell values: a water can approach another N or O (it may hydrogen
+# bond to that too), but not a carbon.
+WATER_MIN_POLAR = 2.55
+WATER_MIN_OTHER = 3.05
+WATER_MIN_H = 2.10
+
 METALS = frozenset(("Li", "Na", "K", "Mg", "Ca", "Mn", "Fe", "Co", "Ni",
                     "Cu", "Zn", "Cd", "Hg", "Mo"))
 # Acceptors in name only: a lone pair that is delocalised into a ring, a
@@ -126,6 +137,72 @@ def accessible_area(ms, atoms, radii=None, present=None):
     return float(total)
 
 
+def water_sites(ms, i, role, present=None, points=None):
+    """Directions in which a water could hydrogen-bond to atom `i`.
+
+    Returns the number of sampled positions that are clear of every other
+    atom AND lie where a hydrogen bond is possible: in front of one of
+    the donor's hydrogens, or on the lone-pair side of an acceptor.
+
+    This is the question the accessible surface could not answer. A
+    nitrogen whose N-H points into the wall of a pocket can have plenty
+    of accessible surface behind it; a water there is sideways to the
+    N-H and accepts nothing.
+    """
+    xyz = ms.xyz
+    pts = _UNIT if points is None else points
+    probe = xyz[i] + WATER_D * pts
+
+    want_donor = "donor" in role
+    want_acceptor = "acceptor" in role
+    hyds = [int(h) for h in ms.attached_hydrogens(i)]
+    heavy_nbrs = [int(n) for n in ms.heavy_neighbors(i)]
+
+    ok = np.zeros(len(pts), dtype=bool)
+    if want_donor and hyds:
+        for h in hyds:
+            # angle at the hydrogen, between H->D and H->water
+            a = xyz[i] - xyz[h]
+            b = probe - xyz[h]
+            na = np.linalg.norm(a)
+            nb = np.linalg.norm(b, axis=1)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                cos = (b @ a) / (nb * na)
+            ang = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+            ok |= ang >= WATER_DHA_MIN
+    if want_acceptor or (want_donor and not hyds):
+        # on the lone-pair side: away from everything the atom is bonded to
+        side = np.ones(len(pts), dtype=bool)
+        for n in heavy_nbrs:
+            a = xyz[n] - xyz[i]
+            b = probe - xyz[i]
+            na = np.linalg.norm(a)
+            nb = np.linalg.norm(b, axis=1)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                cos = (b @ a) / (nb * na)
+            ang = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+            side &= ang >= WATER_LP_MIN
+        ok |= side
+    if not ok.any():
+        return 0
+
+    # ---- and is there room for the water there?
+    exclude = {int(i)} | set(hyds)
+    d = xyz - xyz[i]
+    near = np.flatnonzero((d * d).sum(axis=1) < (WATER_D + WATER_MIN_OTHER) ** 2)
+    near = np.array([j for j in near if int(j) not in exclude], dtype=int)
+    if present is not None and len(near):
+        near = near[present[near]]
+    if len(near):
+        el = [str(ms.element[j]) for j in near]
+        floor = np.array([WATER_MIN_H if e == "H"
+                          else WATER_MIN_POLAR if e in ("N", "O", "F", "S")
+                          else WATER_MIN_OTHER for e in el])
+        gap = np.linalg.norm(probe[:, None, :] - xyz[near][None, :, :], axis=2)
+        ok &= (gap >= floor).all(axis=1)
+    return int(ok.sum())
+
+
 def _share_a_neighbour(ms, i, j):
     return bool(set(int(x) for x in ms.neighbors(i))
                 & set(int(x) for x in ms.neighbors(j)))
@@ -207,19 +284,23 @@ def find_unsatisfied(ms, feats, interactions):
     out = []
     for a in sorted(cand - paired):
         group = [a] + [int(h) for h in ms.attached_hydrogens(a)]
-        sasa = accessible_area(ms, group, radii)
-        if sasa > BURIED_SASA:
-            continue
-        if not lig[a]:
-            # A pocket atom is the pose's problem only if the pose is what
-            # buried it. One that water could not reach in the empty site
-            # either is the protein's own business - usually paired in a
-            # way a truncated site or a missing hydrogen hides - and would
-            # otherwise be flagged identically on every pose.
-            if accessible_area(ms, group, radii, present=~lig) <= BURIED_SASA:
-                continue
         role = ("donor/acceptor" if a in donors and a in acceptors
                 else "donor" if a in donors else "acceptor")
+        # Not "can a probe touch it" but "can a water bond to it". An atom
+        # with open surface on the side away from its N-H is no better off
+        # than a buried one: the water that fits there is sideways to the
+        # hydrogen and accepts nothing from it.
+        if water_sites(ms, a, role):
+            continue
+        sasa = accessible_area(ms, group, radii)
+        if not lig[a]:
+            # A pocket atom is the pose's problem only if the pose is what
+            # took its water away. One that had nowhere to put a water in
+            # the empty site either is the protein's own business - usually
+            # paired in a way a truncated site or a missing hydrogen hides -
+            # and would otherwise be flagged identically on every pose.
+            if not water_sites(ms, a, role, present=~lig):
+                continue
         out.append(Unsatisfied(a, role, "ligand" if lig[a] else "receptor",
                                sasa, ms.atom_label(a)))
     return out

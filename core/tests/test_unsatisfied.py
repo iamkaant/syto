@@ -78,9 +78,59 @@ def test_on_real_poses_the_flags_are_buried_unpaired_n_or_o():
             flagged += 1
             assert str(ms.element[u.atom]) in ("N", "O")
             assert u.atom not in paired, "flagged an atom that is H-bonded"
-            assert u.sasa <= U.BURIED_SASA
+            # the verdict is directional now: accessible surface is
+            # reported but does not decide anything
+            role = u.role
+            assert U.water_sites(ms, u.atom, role) == 0, (
+                "flagged an atom a water could still bond to")
             assert u.side == ("ligand" if ms.is_ligand[u.atom] else "receptor")
     assert flagged > 0, "nothing flagged on 40 poses: the check is not running"
+
+
+def wall_of_carbon(ms_builder_angle=None):
+    """An N-H pointing at a flat wall of carbon, with open space behind.
+
+    This is the case that went unflagged: Shrake-Rupley finds plenty of
+    accessible surface on the far side of the nitrogen, so the atom
+    looked solvent-exposed - but every water that fits there is sideways
+    to the N-H and accepts nothing from it.
+    """
+    # N at the origin, H along +x, a 7x7 sheet of carbons at x = +3.3
+    xyz = [[0.0, 0.0, 0.0], [1.01, 0.0, 0.0], [-1.47, 0.0, 0.0]]
+    el = ["N", "H", "C"]
+    part = [PART_LIGAND, PART_LIGAND, PART_LIGAND]
+    names = ["N1", "H1", "C1"]
+    res = ["LIG", "LIG", "LIG"]
+    for a in range(-3, 4):
+        for b in range(-3, 4):
+            xyz.append([3.30, a * 1.9, b * 1.9])
+            el.append("C")
+            part.append(PART_RECEPTOR)
+            names.append("CW")
+            res.append("ALA")
+    return MolSystem(xyz, el, bonds=[[0, 1], [0, 2]], part=part,
+                     res_name=res, name=names)
+
+
+def test_a_donor_facing_a_wall_has_nowhere_to_put_a_water():
+    ms = wall_of_carbon()
+    # there IS accessible surface: the back of the nitrogen is wide open
+    assert U.accessible_area(ms, [0]) > U.BURIED_SASA
+    # but nowhere a water could sit and accept from the N-H
+    assert U.water_sites(ms, 0, "donor") == 0
+
+
+def test_the_same_nitrogen_as_an_acceptor_is_fine():
+    """The open side is useless to the N-H and useful to a lone pair."""
+    assert U.water_sites(wall_of_carbon(), 0, "acceptor") > 0
+
+
+def test_an_unobstructed_donor_has_somewhere_to_put_a_water():
+    ms = MolSystem([[0.0, 0.0, 0.0], [1.01, 0.0, 0.0], [-1.47, 0.0, 0.0]],
+                   ["N", "H", "C"], bonds=[[0, 1], [0, 2]],
+                   part=[PART_LIGAND] * 3, res_name=["LIG"] * 3,
+                   name=["N1", "H1", "C1"])
+    assert U.water_sites(ms, 0, "donor") > 0
 
 
 @needs_data
