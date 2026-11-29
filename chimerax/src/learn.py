@@ -245,11 +245,100 @@ def _auc_above(a, b):
                  / (len(a) * len(b)))
 
 
+from chimerax.core.state import StateManager
+
+
+class LearnSession(StateManager):
+    """Carries the grades, and only the grades, through a session save.
+
+    Registered as a session state manager the first time the learner is
+    touched. ChimeraX finds it again through the bundle's get_class.
+    """
+
+    version = 1
+
+    def __init__(self, session):
+        self.session = session
+
+    def take_snapshot(self, session, flags):
+        st = _SESSIONS.get(session)
+        lr = st.learner if st is not None else None
+        grades = {}
+        if lr is not None:
+            grades = {str(k): int(v) for k, v in lr.grades._by_key.items()}
+        return {
+            "version": self.version,
+            "grades": grades,
+            "assumed": sorted(st.assumed) if st is not None else [],
+            "assumed_grade": getattr(st, "assumed_grade", None),
+            "score_terms": list(lr.score_terms) if lr is not None else [],
+            "feature_version": getattr(lr, "feature_version", None),
+            # what was NOT saved, so the panel can say so rather than
+            # quietly presenting an untrained model as a fresh one
+            "was_trained": bool(lr is not None and lr.committee is not None),
+            "trained_on": int(getattr(lr, "trained_on", 0) or 0),
+        }
+
+    @staticmethod
+    def restore_snapshot(session, data):
+        mgr = _manager(session)
+        st = state(session)
+        lr = st.learner
+        from hitpicking.al import FEATURE_VERSION
+        if data.get("feature_version") not in (None, FEATURE_VERSION):
+            session.logger.warning(
+                "hitpick learn: this session's grades were recorded with "
+                "feature version %s and the code now produces %s; the grades "
+                "are restored but the features are not comparable."
+                % (data.get("feature_version"), FEATURE_VERSION))
+        for k, v in (data.get("grades") or {}).items():
+            try:
+                lr.grades.set(k, int(v))
+            except Exception:
+                continue
+        terms = data.get("score_terms")
+        if terms:
+            lr.score_terms = list(terms)
+        st.assumed = set(data.get("assumed") or [])
+        st.assumed_grade = data.get("assumed_grade")
+        n = len(data.get("grades") or {})
+        if n:
+            session.logger.info(
+                "hitpick learn: restored %d grade(s) from the session.%s "
+                "Run <b>hitpick learn collect</b> to featurise the poses "
+                "again, then <b>hitpick learn train</b>." % (
+                    n,
+                    " The trained model is not kept in a session (it is large"
+                    " and quick to rebuild)." if data.get("was_trained") else ""),
+                is_html=True)
+        return mgr
+
+    def reset_state(self, session):
+        clear(session)
+
+    def clear(self):
+        clear(self.session)
+
+
+def _manager(session):
+    """The session's state manager, registered once."""
+    mgr = getattr(session, "_syto_learn_manager", None)
+    if mgr is None:
+        mgr = LearnSession(session)
+        session._syto_learn_manager = mgr
+        try:
+            session.add_state_manager("syto learn", mgr)
+        except Exception:
+            pass
+    return mgr
+
+
 def state(session, create=True):
     st = _SESSIONS.get(session)
     if st is None and create:
         st = LearnState(session)
         _SESSIONS[session] = st
+        _manager(session)
     return st
 
 

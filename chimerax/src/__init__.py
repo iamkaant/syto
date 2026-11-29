@@ -76,6 +76,9 @@ class _HitPickAPI(BundleAPI):
         if class_name == "LearnTool":
             from .learn_tool import LearnTool
             return LearnTool
+        if class_name == "LearnSession":
+            from .learn import LearnSession
+            return LearnSession
         return None
 
 
