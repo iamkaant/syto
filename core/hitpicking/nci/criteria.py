@@ -238,11 +238,59 @@ HYDROPHOBIC = Criterion(
            "what actually pays. Counted, not summed into an energy."),
 )
 
+# --------------------------------------------------------------------------
+# Metal coordination
+#
+# Distances are metal-to-donor-atom (O, N, S) and come from surveys of metal
+# sites in protein crystal structures:
+#   Harding, Acta Crystallogr. D 2006, 62, 678-682.
+#     DOI: 10.1107/S0907444906014594
+#   Zheng et al., Nat. Protoc. 2014, 9, 156-170.
+#     DOI: 10.1038/nprot.2013.172
+# The per-metal ideals below are approximate means over coordinating atom
+# types; the envelope is deliberately wide because the distance depends on
+# the metal's oxidation state, coordination number and the donor element.
+# --------------------------------------------------------------------------
+
+METAL_IDEAL = {
+    "Na": 2.41, "K": 2.77, "Li": 2.10, "Rb": 2.95, "Cs": 3.10,
+    "Mg": 2.09, "Ca": 2.40, "Sr": 2.60, "Ba": 2.78, "Be": 1.65,
+    "Mn": 2.19, "Fe": 2.11, "Co": 2.09, "Ni": 2.07, "Cu": 2.08,
+    "Zn": 2.07, "Cd": 2.28, "Hg": 2.35, "Pb": 2.55,
+    "Al": 1.90, "Ga": 1.95, "In": 2.15, "Sn": 2.20,
+}
+METAL_TOLERANCE = (0.45, 0.60)      # how far below / above the ideal still counts
+METAL_DEFAULT_IDEAL = 2.20
+
+
+def metal_envelope(element):
+    """(d_min, d_ideal, d_max) for coordination to this metal."""
+    ideal = METAL_IDEAL.get(element, METAL_DEFAULT_IDEAL)
+    lo, hi = METAL_TOLERANCE
+    return ideal - lo, ideal, ideal + hi
+
+
+METAL_COORDINATION = Criterion(
+    "metal_coordination", "Metal coordination",
+    d_min=METAL_DEFAULT_IDEAL - METAL_TOLERANCE[0],
+    d_ideal=METAL_DEFAULT_IDEAL,
+    d_max=METAL_DEFAULT_IDEAL + METAL_TOLERANCE[1],
+    angles={},
+    energy=(2.0, 5.0, 15.0),
+    refs=("10.1107/S0907444906014594", "10.1038/nprot.2013.172"),
+    notes=("The envelope shown here is the generic one; each metal is judged "
+           "against its own ideal distance (METAL_IDEAL). Scored on distance "
+           "alone - the angle at the donor atom matters but is not evaluated. "
+           "The energy range is an order-of-magnitude placeholder: a "
+           "coordination bond is strong in isolation and most of it is paid "
+           "back in desolvating the ion, which this does not model."),
+)
+
 ALL = {
     c.key: c for c in (
         HBOND, HBOND_CHARGED, WEAK_HBOND, SALT_BRIDGE,
         PI_STACK_PARALLEL, PI_STACK_TSHAPED, CATION_PI,
-        HALOGEN_BOND, HYDROPHOBIC,
+        HALOGEN_BOND, HYDROPHOBIC, METAL_COORDINATION,
     )
 }
 
@@ -250,4 +298,4 @@ ALL = {
 # are off by default: they are numerous and drown out the real signal.
 DEFAULT_ENABLED = ("hbond", "hbond_charged", "salt_bridge",
                    "pi_stack_parallel", "pi_stack_tshaped",
-                   "cation_pi", "halogen_bond")
+                   "cation_pi", "halogen_bond", "metal_coordination")

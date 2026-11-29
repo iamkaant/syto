@@ -72,6 +72,22 @@ SIGMA_HOLE_HALOGENS = frozenset({"Cl", "Br", "I"})
 
 CHALCOGENS = frozenset({"O", "S", "Se"})
 
+# A metal ION is not a van der Waals sphere. Bondi's radius for calcium is
+# 2.31 A, but a Ca(II) coordinated by a carbonyl sits 2.4 A from that oxygen,
+# so judging the pair by vdW radii calls a textbook coordination bond a 1.4 A
+# overlap - which is what Syto used to report. ChimeraX itself uses Shannon
+# ionic radii for metals (Ca 1.00, Mg 0.57, Zn 0.60), which is why the
+# ChimeraX front end never showed that clash and the web page did. These are
+# the same values, so both front ends now agree.
+#   Shannon, Acta Cryst. 1976, A32, 751-767. DOI: 10.1107/S0567739476001551
+IONIC_RADII = {
+    "Li": 0.76, "Na": 0.99, "K": 1.37, "Rb": 1.52, "Cs": 1.67,
+    "Be": 0.45, "Mg": 0.57, "Ca": 1.00, "Sr": 1.18, "Ba": 1.35,
+    "Mn": 0.66, "Fe": 0.63, "Co": 0.61, "Ni": 0.69, "Cu": 0.73,
+    "Zn": 0.60, "Cd": 0.95, "Hg": 1.02, "Pb": 1.19,
+    "Al": 0.54, "Ga": 0.62, "In": 0.80, "Sn": 0.69,
+}
+
 METALS = frozenset({
     "Li", "Na", "K", "Rb", "Cs", "Be", "Mg", "Ca", "Sr", "Ba",
     "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
@@ -93,9 +109,17 @@ def covalent_radius(element: str, hyb: int = 0) -> float:
 
 
 def vdw_radius(element: str, table: dict = None) -> float:
-    """van der Waals radius in Angstrom. Falls back to 1.70 (C) if unknown."""
-    t = VDW_RADII if table is None else table
-    return t.get(element, 1.70)
+    """Contact radius in Angstrom. Falls back to 1.70 (C) if unknown.
+
+    Metal ions get their ionic radius, not a van der Waals one: see
+    IONIC_RADII. An explicit `table` wins outright, so a caller that has
+    better radii (the ChimeraX adapter passes ChimeraX's own) is untouched.
+    """
+    if table is not None:
+        return table.get(element, 1.70)
+    if element in IONIC_RADII:
+        return IONIC_RADII[element]
+    return VDW_RADII.get(element, 1.70)
 
 
 def normalize_element(raw: str) -> str:

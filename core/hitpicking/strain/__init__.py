@@ -122,6 +122,27 @@ def _bonded_within(ms, max_bonds=DEFAULT_BOND_SEPARATION):
     return close
 
 
+def _is_coordination(ms, i, j, distance):
+    """A metal ion and a donor atom at a sane coordination distance.
+
+    Such a pair is a bond, not an overlap, so it must not be scored with
+    contact radii. Anything shorter than the envelope still counts as a
+    clash: an ion 1.2 A from an oxygen is wrong however it got there.
+    """
+    from ..elements import METALS, POLAR_ACCEPTOR_ELEMENTS
+    from ..nci import criteria as C
+
+    a, b = str(ms.element[i]), str(ms.element[j])
+    if a in METALS and b in POLAR_ACCEPTOR_ELEMENTS:
+        metal = a
+    elif b in METALS and a in POLAR_ACCEPTOR_ELEMENTS:
+        metal = b
+    else:
+        return False
+    lo, _ideal, hi = C.metal_envelope(metal)
+    return lo <= distance <= hi
+
+
 def _can_hbond(ms, i, j):
     """Crude donor/acceptor check, for the clash allowance only."""
     el_i, el_j = str(ms.element[i]), str(ms.element[j])
@@ -172,6 +193,8 @@ def find_clashes(ms, overlap_cutoff=DEFAULT_CLASH_OVERLAP,
     out = []
     for i, j, d in zip(ii, jj, dd):
         i, j = int(i), int(j)
+        if _is_coordination(ms, i, j, d):
+            continue
         ov = rad[i] + rad[j] - d
         if _can_hbond(ms, i, j):
             ov -= hbond_allowance

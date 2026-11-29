@@ -37,6 +37,8 @@ TYPE_COLORS = {
     "cation_pi":         (240, 180, 60),
     "halogen_bond":      (60, 200, 170),
     "hydrophobic":       (170, 170, 170),
+    # a coordination bond, not a contact: its own colour, nothing else
+    "metal_coordination": (120, 200, 90),
     # Clashes are drawn too: a number in a log is no use when you are looking
     # at the pose. Red for a bad contact, deeper red when it is severe, and a
     # separate colour for the ligand clashing with itself.
@@ -49,6 +51,7 @@ TYPE_DASHES = {
     "hbond": 6, "hbond_charged": 6, "weak_hbond": 10,
     "salt_bridge": 4, "pi_stack_parallel": 8, "pi_stack_tshaped": 8,
     "cation_pi": 8, "halogen_bond": 6, "hydrophobic": 12,
+    "metal_coordination": 0,
     # solid, so a clash reads differently from a favourable interaction at a
     # glance rather than only by colour
     "clash": 0, "severe_clash": 0, "internal_clash": 0,

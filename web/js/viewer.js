@@ -26,7 +26,8 @@
     pi_stack_tshaped: 0xb98cff,
     cation_pi: 0xffc24b,
     halogen_bond: 0x4bd4a8,
-    hydrophobic: 0x8b93a3
+    hydrophobic: 0x8b93a3,
+    metal_coordination: 0x78c85a
   };
   var CLASH = 0xe64646;
   var SEVERE = 0xff2020;

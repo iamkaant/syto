@@ -487,6 +487,65 @@ def detect_halogen_bonds(ms, feats, lig_mask, rec_mask):
     return out
 
 
+def detect_metal_coordination(ms, feats, lig_mask, rec_mask):
+    """Metal ions coordinated by ligand or receptor donor atoms.
+
+    Without this a Ca(II) sitting 2.4 A from a carbonyl oxygen was not an
+    interaction at all - and, judged by van der Waals radii, was reported as
+    a severe clash instead. Both ends are checked, so a metal carried by the
+    ligand counts as well as one in the site.
+
+    Scored on distance against that metal's own ideal (criteria.METAL_IDEAL).
+    No angle term: the geometry at the donor atom matters, but a single
+    sensible envelope for every donor type and coordination number is not
+    something this can honestly claim yet.
+    """
+    from ..elements import METALS, POLAR_ACCEPTOR_ELEMENTS
+
+    out = []
+    crit = C.METAL_COORDINATION
+    el = [str(e) for e in ms.element]
+    is_metal = np.array([e in METALS for e in el], dtype=bool)
+    if not is_metal.any():
+        return out
+    donor_ok = np.array([e in POLAR_ACCEPTOR_ELEMENTS for e in el], dtype=bool)
+
+    widest = max(C.metal_envelope(e)[2] for e in set(el) if e in METALS)
+    for metal_is_lig in (True, False):
+        msel = is_metal & (lig_mask if metal_is_lig else rec_mask)
+        dsel = donor_ok & (rec_mask if metal_is_lig else lig_mask)
+        if not msel.any() or not dsel.any():
+            continue
+        ii, jj, dd = ms.pairs_within(widest, msel, dsel)
+        for m_i, d_i, dist in zip(ii, jj, dd):
+            m_i, d_i = int(m_i), int(d_i)
+            if _are_bonded(ms, m_i, d_i):
+                continue
+            lo, ideal, hi = C.metal_envelope(el[m_i])
+            if dist < lo or dist > hi:
+                continue
+            # A per-metal copy of the criterion, so the panel shows the
+            # limits this pair was actually judged against.
+            this = C.Criterion(
+                crit.key, crit.label, lo, ideal, hi, angles={},
+                energy=crit.energy, refs=crit.refs,
+                curation_status=crit.curation_status, notes=crit.notes)
+            q = distance_score(dist, this)
+            if q <= 0:
+                continue
+            flags = []
+            if dist < ideal - 0.3:
+                flags.append("short for %s, check the ion assignment" % el[m_i])
+            lig_a = (m_i,) if metal_is_lig else (d_i,)
+            rec_a = (d_i,) if metal_is_lig else (m_i,)
+            out.append(Interaction(
+                crit.key, this, lig_a, rec_a, dist, {}, q,
+                {"distance": q}, flags, (None, None),
+                label="%s ... %s" % (ms.atom_label(m_i), ms.atom_label(d_i)),
+                key_pair=(m_i, d_i)))
+    return out
+
+
 def detect_hydrophobic(ms, feats, lig_mask, rec_mask):
     out = []
     crit = C.HYDROPHOBIC
@@ -583,6 +642,8 @@ def detect_interactions(ms, enabled=None, include_weak_hbonds=False,
         out += detect_cation_pi(ms, feats, lig_mask, rec_mask)
     if "halogen_bond" in enabled:
         out += detect_halogen_bonds(ms, feats, lig_mask, rec_mask)
+    if "metal_coordination" in enabled:
+        out += detect_metal_coordination(ms, feats, lig_mask, rec_mask)
     if "hydrophobic" in enabled:
         out += detect_hydrophobic(ms, feats, lig_mask, rec_mask)
 
