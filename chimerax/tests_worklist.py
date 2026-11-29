@@ -44,9 +44,29 @@ class Pose:
 
 
 class StubTable:
+    """Selecting a row updates the displays, as ViewDock's table does.
+
+    The real table emits selection_changed, which ViewDock answers with
+    update_structure_displays(). That method walks the TABLE, so a pose
+    outside the current table keeps whatever display state it had - the
+    reason a second worklist used to leave the previous pose on screen.
+    """
+
     def __init__(self):
         self.data = []
-        self.selected = []
+        self._selected = []
+        self.tool = None
+
+    @property
+    def selected(self):
+        return self._selected
+
+    @selected.setter
+    def selected(self, value):
+        self._selected = list(value or [])
+        chosen = set(self._selected)
+        for s in self.data:
+            s.display = s in chosen
 
 
 class StubViewDock:
@@ -55,6 +75,7 @@ class StubViewDock:
     def __init__(self, poses):
         self.vd_structures = list(poses)
         self.struct_table = StubTable()
+        self.struct_table.tool = self
         self.hidden = set()
         self.struct_table.data = list(poses)
         # the real tool connects its buttons like this, looking the method
@@ -68,6 +89,13 @@ class StubViewDock:
 
     def set_table_data(self, structures):
         self.struct_table.data = list(structures)
+
+    def set_visibility(self, structs, value):
+        for s in structs:
+            s.display = bool(value)
+
+    def select(self, structures):
+        self.struct_table.selected = list(structures)
 
     def rating_changed(self, value):
         for s in self.struct_table.selected:
@@ -176,6 +204,43 @@ tool3.press(1)
 check(all(getattr(s, "id", None) for s in tool3.struct_table.data),
       "the closed pose is not left in the list: %s" % tool3.struct_table.data)
 W.stop(sess)
+
+# --------------------------------------------------------------------
+# A second batch, after the first was worked to the end.
+#
+# ViewDock hides non-selected poses by walking its table, and the queue is
+# that table: the pose left displayed by the previous batch was never in
+# the new one, so it stayed on screen under the pose being judged. The
+# only way out was to stop the list and start it again.
+print()
+print("[a second batch does not leave the previous pose displayed]")
+shown = [Pose(i) for i in range(20, 26)]
+tool4 = StubViewDock(shown)
+sess4 = FakeSession()
+
+first = W.Worklist(sess4, tool4, [shown[0], shown[1]], label="batch one")
+first.install()
+tool4.select([shown[0]])
+check(sum(1 for s in shown if s.display) == 1,
+      "one pose on screen during the first batch")
+
+# work it to the end, which puts ViewDock's own table back
+tool4.press(3)
+tool4.press(3)
+check(W.current(sess4) is None, "the first batch finished on its own")
+leftover = [s for s in shown if s.display]
+check(len(leftover) <= 1, "at most one pose is left displayed: %s" % leftover)
+
+# now a second batch, over poses the first never touched
+second = W.Worklist(sess4, tool4, [shown[3], shown[4]], label="batch two")
+second.install()
+on_screen = [s for s in shown if s.display]
+check(len(on_screen) == 1,
+      "exactly one pose is displayed at the start of the second batch, "
+      "not %d (%s)" % (len(on_screen), on_screen))
+check(on_screen == [shown[3]],
+      "and it is the head of the new queue: %s" % on_screen)
+W.stop(sess4)
 
 print()
 if failures:

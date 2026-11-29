@@ -151,6 +151,30 @@ class Worklist:
                 tool.struct_table.selected = self.queue[0:1]
         except Exception:
             pass
+        self._hide_strays()
+
+    def _hide_strays(self):
+        """Hide any pose ViewDock has forgotten it is displaying.
+
+        update_structure_displays() only considers structures in the
+        table, so a pose left over from a previous batch - or from before
+        the batch started - is never hidden while our queue holds the
+        table. Everything ViewDock knows about is checked here instead.
+        """
+        tool = self.tool
+        try:
+            keep = set(tool.struct_table.selected or [])
+            stray = [s for s in getattr(tool, "vd_structures", [])
+                     if s not in keep and getattr(s, "id", None)
+                     and getattr(s, "display", False)]
+        except Exception:
+            return
+        if not stray:
+            return
+        try:
+            tool.set_visibility(stray, False)
+        except Exception:
+            pass
 
     def _finish(self):
         n = self.done
