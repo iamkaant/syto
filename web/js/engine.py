@@ -786,7 +786,8 @@ def site_atoms(res):
     Chosen here rather than in the viewer for the same reason the
     interaction lines are: the browser's reader numbers atoms its own
     way, and anything decided there is something that can disagree with
-    ChimeraX. The page turns these into whole residues and draws them.
+    ChimeraX. The page turns these into whole residues (including pocket
+    waters, ions and cofactors) and draws them.
     """
     import numpy as np
     ms = res.combined
@@ -805,6 +806,24 @@ def site_atoms(res):
     for k in range(0, len(lig), 32):
         d = rec[:, None, :] - lig[None, k:k + 32, :]
         near |= (d * d).sum(axis=2).min(axis=1) <= r2
+    # Always include receptor atoms participating in detected interactions,
+    # clashes or stranded marks (e.g. a salt bridge, cation-pi or metal
+    # partner just beyond SITE_RADIUS) so no line or mark floats in space.
+    for it in (res.interactions or ()):
+        for a in (it.rec_atoms or ()):
+            ia = int(a)
+            if 0 <= ia < n_rec:
+                near[ia] = True
+    if res.strain is not None:
+        for c in (res.strain.clashes or ()):
+            for a in (c.i, c.j):
+                ia = int(a)
+                if 0 <= ia < n_rec:
+                    near[ia] = True
+    for u in (res.unsatisfied or ()):
+        ia = int(u.atom)
+        if 0 <= ia < n_rec:
+            near[ia] = True
     out = []
     for i in np.flatnonzero(near):
         v = ms.xyz[int(i)]

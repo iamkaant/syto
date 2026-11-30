@@ -528,6 +528,83 @@ async function until(fn, ms, what) {
     // not return at all, and a hung page reports nothing.
     out.fixedFrames = await frames(w.HPViewer.normalizeMol2(bare), "fixed");
     out.expectFrames = (lig.match(/@<TRIPOS>MOLECULE/g) || []).length;
+
+    // --- receptor preset must not draw distant waters/ions/cofactors ---
+    //
+    // Append both pocket and distant (50 A away) water, ion and cofactor
+    // HETATMs to the receptor, reload it into the viewer, and check that
+    // only Polymer/Cartoon comes from the receptor preset while pocket
+    // waters/ions/cofactors (and not distant ones) come from showSite().
+    log("checking pocket-only waters/ions/cofactors");
+    var p0 = (hs.lines && hs.lines.length && hs.lines[0].a) || [0, 0, 0];
+    function pad8(v) {
+      var s = v.toFixed(3);
+      while (s.length < 8) s = " " + s;
+      return s;
+    }
+    function hetLine(ser, atom, res, ch, seq, x, y, z, el) {
+      var sSer = String(ser); while (sSer.length < 5) sSer = " " + sSer;
+      var sSeq = String(seq); while (sSeq.length < 4) sSeq = " " + sSeq;
+      var sEl = String(el); while (sEl.length < 2) sEl = " " + sEl;
+      return "HETATM" + sSer + " " + atom + " " + res + " " + ch + sSeq
+        + "    " + pad8(x) + pad8(y) + pad8(z) + "  1.00 10.00          " + sEl;
+    }
+    var nearWat = [p0[0] + 2.5, p0[1], p0[2]];
+    var farWat  = [p0[0] + 55.0, p0[1], p0[2]];
+    var nearIon = [p0[0], p0[1] + 2.5, p0[2]];
+    var farIon  = [p0[0] + 58.0, p0[1], p0[2]];
+    var nearCof1 = [p0[0], p0[1], p0[2] + 2.8];
+    var nearCof2 = [p0[0], p0[1], p0[2] + 4.2];
+    var farCof1  = [p0[0] + 62.0, p0[1], p0[2]];
+    var farCof2  = [p0[0] + 63.4, p0[1], p0[2]];
+    var hetBlock = [
+      hetLine(90001, " O  ", "HOH", "W", 901, nearWat[0], nearWat[1], nearWat[2], "O"),
+      hetLine(90002, " O  ", "HOH", "W", 902, farWat[0],  farWat[1],  farWat[2],  "O"),
+      hetLine(90003, "ZN  ", " ZN", "Z", 903, nearIon[0], nearIon[1], nearIon[2], "ZN"),
+      hetLine(90004, "CA  ", " CA", "Z", 904, farIon[0],  farIon[1],  farIon[2],  "CA"),
+      hetLine(90005, " S  ", "SO4", "C", 905, nearCof1[0], nearCof1[1], nearCof1[2], "S"),
+      hetLine(90006, " O1 ", "SO4", "C", 905, nearCof2[0], nearCof2[1], nearCof2[2], "O"),
+      hetLine(90007, " S  ", "SO4", "C", 906, farCof1[0],  farCof1[1],  farCof1[2],  "S"),
+      hetLine(90008, " O1 ", "SO4", "C", 906, farCof2[0],  farCof2[1],  farCof2[2],  "O")
+    ].join("\\n");
+    var recWithHet = rec.replace(/^END\\s*$/m, "") + "\\n" + hetBlock + "\\nEND\\n";
+    await V.loadReceptor(recWithHet, "pdb");
+    V.setRibbon(false);
+    var presetLabels = [];
+    V.plugin.state.data.cells.forEach(function (c, ref) {
+      if (!c.obj || !V.receptor) return;
+      var cur = ref, under = false;
+      while (cur) {
+        if (cur === V.receptor.ref) { under = true; break; }
+        var tr = V.plugin.state.data.tree.transforms.get(cur);
+        if (!tr || tr.parent === cur) break;
+        cur = tr.parent;
+      }
+      if (under && ref !== V.receptor.ref) {
+        presetLabels.push({label: c.obj.label || "",
+                           type: (c.obj.type && c.obj.type.name) || "",
+                           hidden: !!(c.state && c.state.isHidden)});
+      }
+    });
+    out.hetPresetLabels = presetLabels;
+    // Now draw only the pocket water, ion, and cofactor via showSite.
+    await V.showSite([nearWat, nearIon, nearCof1]);
+    out.hetSiteDrawn = !!V.site;
+    out.hetSiteSingles = !!V.siteSingles;
+    var singlesReprs = 0, hetErrors = [];
+    V.plugin.state.data.cells.forEach(function (c) {
+      if (c.status === "error") hetErrors.push(String(c.errorText));
+      var tags = (c.transform && c.transform.tags) || [];
+      if (typeof tags === "string") tags = [tags];
+      if (tags.indexOf("hp-sitesingles") >= 0 && c.obj && c.obj.data && c.obj.data.repr) {
+        singlesReprs = c.obj.data.repr.renderObjects.length;
+      }
+    });
+    out.hetSinglesReprs = singlesReprs;
+    out.hetErrors = hetErrors;
+    // Ribbon toggle must still find and show/hide Cartoon.
+    out.hetRibbonOn = V.setRibbon(true);
+    out.hetRibbonOff = V.setRibbon(false);
     out.ok = true;
   } catch (e) {
     out.error = String((e && e.stack) || e);
@@ -908,6 +985,29 @@ def main():
           or got["drawn2"] >= got["sceneLines2"],
           "and every one of them was placed (%d for %d interaction(s))"
           % (got["drawn2"], got["sceneLines2"]), f)
+
+    # Distant waters, ions and cofactors must not be drawn by default;
+    # pocket ones must be drawn through showSite() with zero errors.
+    preset_labels = [c["label"] for c in (got.get("hetPresetLabels") or [])]
+    bad_preset = [l for l in preset_labels
+                  if l in ("Water", "Ligand", "Ion", "Carbohydrate",
+                           "Lipid", "Non-standard")]
+    check(not bad_preset and "Cartoon" in preset_labels,
+          "receptor preset draws polymer cartoon only, never distant "
+          "waters/ions/cofactors (cells: %s)" % preset_labels, f)
+    cartoon_cells = [c for c in (got.get("hetPresetLabels") or [])
+                     if c["label"] == "Cartoon"]
+    check(cartoon_cells and all(c["hidden"] for c in cartoon_cells),
+          "receptor cartoon starts hidden", f)
+    check(got.get("hetSiteDrawn") is True
+          and got.get("hetSiteSingles") is True
+          and (got.get("hetSinglesReprs") or 0) > 0
+          and not got.get("hetErrors"),
+          "pocket waters, ions and cofactors render via showSite() "
+          "(singles reprs=%s, errors=%s)"
+          % (got.get("hetSinglesReprs"), got.get("hetErrors")), f)
+    check(got.get("hetRibbonOn") is True and got.get("hetRibbonOff") is True,
+          "protein ribbon toggle still works with polymer-cartoon preset", f)
 
     print()
     if f:

@@ -70,6 +70,7 @@
     this.poseModel = null;    // the parent of this.pose; deleting it
                               // takes the structure with it
     this.site = null;
+    this.siteSingles = null;  // single-atom pocket waters/ions
     this.siteLoci = null;
     this.measurements = [];
     this.torsion = null;      // the highlighted torsion, if any
@@ -126,8 +127,13 @@
     var traj = await p.builders.structure.parseTrajectory(data, format || "pdb");
     var model = await p.builders.structure.createModel(traj);
     var struct = await p.builders.structure.createStructure(model);
+    // Polymer cartoon only (hidden by default via setRibbon): the
+    // "polymer-and-ligand" preset draws every cofactor, water, ion and
+    // glycan across the whole receptor even far from the ligand. Pocket
+    // residues, cofactors, waters and ions are drawn selectively in
+    // _showSite() from engine.site_atoms().
     await p.builders.structure.representation.applyPreset(
-      struct, "polymer-and-ligand");
+      struct, "polymer-cartoon");
     this.receptor = struct;
     this._index = null;
     return struct.data.elementCount;
@@ -449,10 +455,17 @@
   };
 
   Viewer.prototype._clearSite = async function () {
+    if (this.siteSingles) {
+      var oldSingles = this.siteSingles;
+      this.siteSingles = null;
+      try { await this.plugin.build().delete(oldSingles).commit(); }
+      catch (e) { /* already gone */ }
+    }
     if (!this.site) return;
-    try { await this.plugin.build().delete(this.site).commit(); }
-    catch (e) { /* already gone */ }
+    var old = this.site;
     this.site = null;
+    try { await this.plugin.build().delete(old).commit(); }
+    catch (e) { /* already gone */ }
   };
 
   Viewer.prototype.showSite = function (coords) {
@@ -483,7 +496,11 @@
     // stay, because they are the ones making the hydrogen bonds. Nothing
     // is deleted - the analysis still sees every atom, this is display
     // only - so a clash against a methyl hydrogen is still reported.
+    // Single-atom residues (crystallographic waters without hydrogens,
+    // metal ions) are also collected so they can be drawn at a visible
+    // sphere radius rather than shrinking to a speck with thin sticks.
     var elements = [];
+    var singleElements = [];
     byUnit.forEach(function (offsets, unit) {
       offsets.sort(function (a, b) { return a - b; });
       var want = Object.create(null);
@@ -491,12 +508,23 @@
         want[unit.residueIndex[unit.elements[offsets[k]]]] = 1;
       }
       var keep = [];
+      var byRes = Object.create(null);
       for (var o = 0; o < unit.elements.length; o++) {
-        if (!want[unit.residueIndex[unit.elements[o]]]) continue;
+        var ri = unit.residueIndex[unit.elements[o]];
+        if (!want[ri]) continue;
         if (nonpolarHydrogen(unit, o)) continue;
         keep.push(o);
+        (byRes[ri] || (byRes[ri] = [])).push(o);
+      }
+      var singles = [];
+      for (var rk in byRes) {
+        if (byRes[rk].length === 1) singles.push(byRes[rk][0]);
       }
       elements.push({unit: unit, indices: keep.length ? keep : offsets});
+      if (singles.length) {
+        singles.sort(function (a, b) { return a - b; });
+        singleElements.push({unit: unit, indices: singles});
+      }
     });
     var loci = SE.Loci(this.receptor.data, elements);
     this.siteLoci = loci;
@@ -542,6 +570,24 @@
     }
     var update = sel;
     await update.commit();
+    if (singleElements.length) {
+      var singleLoci = SE.Loci(this.receptor.data, singleElements);
+      var ssel = this.plugin.build().to(this.receptor)
+        .apply(ST.Model.StructureSelectionFromBundle,
+               {bundle: SE.Bundle.fromLoci(singleLoci),
+                label: "binding site waters/ions"});
+      ssel.apply(ST.Representation.StructureRepresentation3D, {
+        type: {name: "ball-and-stick",
+               params: {sizeFactor: Math.max(this.siteSize * 2.2, 0.25),
+                        aromaticBonds: false, sizeAspectRatio: 0.5}},
+        colorTheme: {name: "element-symbol",
+                     params: {carbonColor: {name: "element-symbol",
+                                            params: {}}}},
+        sizeTheme: {name: "physical", params: {}}
+      }, {tags: ["hp-sitesingles"]});
+      await ssel.commit();
+      this.siteSingles = ssel.selector ? ssel.selector.ref : null;
+    }
     // Counted so a test can tell a rebuild from a redraw: the pocket
     // blinking on every unrelated redraw is a thing people notice.
     this.siteBuilds = (this.siteBuilds || 0) + 1;

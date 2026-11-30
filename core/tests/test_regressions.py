@@ -313,3 +313,61 @@ def test_web_engine_empty_enabled_and_chimerax_party_roundtrip(tmp_path, monkeyp
     assert loaded["restored"] == 1
     assert loaded["unmatched"] == 0
     assert loaded["grades_by_index"] == {"0": "maybe"}
+
+
+def test_web_site_atoms_pocket_only_waters_ions_cofactors(tmp_path, monkeypatch):
+    sys.path.insert(0, os.path.join(ROOT, "web", "js"))
+    import engine  # noqa: E402
+    monkeypatch.setattr(engine, "WORK", str(tmp_path))
+
+    pdb = "\n".join([
+        # Pocket residue (near ligand at ~2.9 A)
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 10.00           N",
+        "ATOM      2  H   ALA A   1       0.900   0.000   0.000  1.00 10.00           H",
+        "ATOM      3  CA  ALA A   1      -0.700   1.200   0.000  1.00 10.00           C",
+        # Distant residue (50 A away)
+        "ATOM      4  N   ALA A   2      50.000   0.000   0.000  1.00 10.00           N",
+        "ATOM      5  CA  ALA A   2      51.400   0.000   0.000  1.00 10.00           C",
+        # Pocket water (2.8 A from ligand O1) and distant water (40 A away)
+        "HETATM    6  O   HOH W 101       2.900   2.800   0.000  1.00 10.00           O",
+        "HETATM    7  O   HOH W 102      40.000   0.000   0.000  1.00 10.00           O",
+        # Pocket ion (2.5 A from ligand O1) and distant ion (42 A away)
+        "HETATM    8 ZN    ZN A 201       2.900  -2.500   0.000  1.00 10.00          ZN",
+        "HETATM    9 CA    CA A 202      42.000   0.000   0.000  1.00 10.00          CA",
+        # Pocket cofactor (3.2 A from ligand) and distant cofactor (45 A away)
+        "HETATM   10  S   SO4 A 301       2.900   0.000   3.200  1.00 10.00           S",
+        "HETATM   11  O1  SO4 A 301       2.900   0.000   4.650  1.00 10.00           O",
+        "HETATM   12  S   SO4 A 302      45.000   0.000   0.000  1.00 10.00           S",
+        "HETATM   13  O1  SO4 A 302      46.450   0.000   0.000  1.00 10.00           O",
+        "END",
+    ]) + "\n"
+    mol2 = "\n".join([
+        "@<TRIPOS>MOLECULE",
+        "LIG1",
+        "2 1 0 0 0",
+        "SMALL",
+        "NO_CHARGES",
+        "@<TRIPOS>ATOM",
+        "1 O1 2.900 0.000 0.000 O.2 1 LIG 0.0",
+        "2 C1 4.100 0.000 0.000 C.2 1 LIG 0.0",
+        "@<TRIPOS>BOND",
+        "1 1 2 2",
+    ]) + "\n"
+
+    engine.setup("rec_het.pdb", pdb)
+    engine.load_poses("lig.mol2", mol2)
+    engine.analyse(0)
+    sc = json.loads(engine.scene())
+    site = {tuple(c) for c in sc["site"]}
+
+    # Pocket residue, water, ion, and cofactor are included
+    assert (0.0, 0.0, 0.0) in site
+    assert (2.9, 2.8, 0.0) in site
+    assert (2.9, -2.5, 0.0) in site
+    assert (2.9, 0.0, 3.2) in site
+
+    # Distant residue, water, ion, and cofactor are excluded
+    assert (50.0, 0.0, 0.0) not in site
+    assert (40.0, 0.0, 0.0) not in site
+    assert (42.0, 0.0, 0.0) not in site
+    assert (45.0, 0.0, 0.0) not in site
