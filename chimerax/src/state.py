@@ -29,6 +29,57 @@ class HitPickState:
         self._sel_handler = None     # selection-changed trigger handler
         self._suppress_selection = False  # True while we set the selection
         self._atom_index_cache = None
+        self._close_handlers = []
+        self._install_close_handlers()
+
+    def _install_close_handlers(self):
+        triggers = getattr(self.session, "triggers", None)
+        if triggers is None:
+            return
+        try:
+            if triggers.has_trigger("remove models"):
+                self._close_handlers.append(
+                    triggers.add_handler("remove models", self._on_models_removed))
+            if triggers.has_trigger("begin restore session"):
+                self._close_handlers.append(
+                    triggers.add_handler("begin restore session", self._on_session_reset))
+        except Exception:
+            pass
+
+    def _on_models_removed(self, _name, models):
+        removed = set(models or ())
+        changed = False
+        if self.receptor_model is not None and (
+                self.receptor_model in removed
+                or getattr(self.receptor_model, "id", None) is None):
+            self.receptor_model = None
+            self.context = None
+            changed = True
+        if self.ligand_model is not None and (
+                self.ligand_model in removed
+                or getattr(self.ligand_model, "id", None) is None):
+            self.ligand_model = None
+            self.result = None
+            self.molsys = None
+            self.all_atoms = []
+            self._atom_index_cache = None
+            self.last_hit = None
+            self.last_torsion = None
+            changed = True
+        if changed:
+            self.notify()
+
+    def _on_session_reset(self, _name, _data):
+        self.receptor_model = None
+        self.context = None
+        self.ligand_model = None
+        self.result = None
+        self.molsys = None
+        self.all_atoms = []
+        self._atom_index_cache = None
+        self.last_hit = None
+        self.last_torsion = None
+        self.notify()
 
     # ------------------------------------------------------------- helpers
 

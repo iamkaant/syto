@@ -142,8 +142,9 @@ def normalize_element(raw: str) -> str:
     cand = s[0].upper() + s[1].lower()
     if cand in COVALENT_RADII:
         return cand
-    # Two-letter token that is not an element: probably a PDB atom name
-    # like 'CA' (alpha carbon) or 'NE2'. Fall back to the first letter.
+    # Two-letter token that is not an element (e.g. 'CG', 'CB', 'OE1'): fall
+    # back to the first letter. Note that 'CA' IS Calcium in an element field
+    # (PDB columns 77-78); PDB atom-name fallback is handled in io/pdb.py.
     first = s[0].upper()
     if first in COVALENT_RADII:
         return first

@@ -187,6 +187,10 @@ def run_browser(chrome, port, inbox, timeout=420, page="__parity.html"):
         while time.time() < deadline:
             if inbox:
                 return json.loads(inbox[0])
+            if proc.poll() is not None:
+                raise AssertionError(
+                    "Chrome exited early with code %s before reporting"
+                    % proc.returncode)
             time.sleep(0.25)
         raise AssertionError(
             "the page never reported within %ds; Pyodide may not have "
@@ -197,6 +201,7 @@ def run_browser(chrome, port, inbox, timeout=420, page="__parity.html"):
             proc.wait(timeout=10)
         except Exception:
             proc.kill()
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 def normalise(rows):
@@ -235,17 +240,7 @@ def main():
     page = os.path.join(WEB, "__parity.html")
     with open(page, "w", encoding="utf-8") as fh:
         fh.write(PAGE.replace("__ATOMS__",
-                              json.dumps([a["atom"] for a in atoms]))
-                 .replace("</script>", """
-  const el = document.createElement("pre");
-  el.id = "__result";
-  const wait = setInterval(function () {
-    if (!window.__done) return;
-    clearInterval(wait);
-    el.textContent = JSON.stringify(window.__done);
-    document.body.appendChild(el);
-  }, 100);
-</script>""", 1))
+                              json.dumps([a["atom"] for a in atoms])))
     # the fetched file paths the page asks for
     for name, src in (("__rec", REC), ("__lig", LIG)):
         with open(os.path.join(WEB, name), "w", encoding="utf-8") as fh:

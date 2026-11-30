@@ -72,7 +72,8 @@ def interaction_fingerprint(result, bits=IFP_BITS, weighted=True):
     v = np.zeros(bits, dtype=np.float64)
     ms = result.combined
     for it in result.interactions:
-        lig_m = it.moiety_ids[0] if it.moiety_ids else "?"
+        lig_m = (it.moiety_ids[0]
+                 if it.moiety_ids and it.moiety_ids[0] is not None else "?")
         rec_atoms = it.rec_atoms or ()
         res = "?"
         if rec_atoms and ms is not None:

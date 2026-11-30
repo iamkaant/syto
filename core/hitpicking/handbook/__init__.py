@@ -113,7 +113,7 @@ class Handbook:
                 out.append(self.entries[eid])
         return out
 
-    def for_atom(self, ms, idx):
+    def for_atom(self, ms, idx, _cache=None):
         """Everything relevant to the atom the user clicked."""
         idx = int(idx)
         mids, roles = [], []
@@ -132,15 +132,21 @@ class Handbook:
                 mids.append(neg[0])
                 roles.append("NOT an acceptor - " + neg[1])
 
-        for f in _F.find_charged_groups(ms):
+        if _cache is None:
+            charged = _F.find_charged_groups(ms)
+            rings = _F.find_aromatic_rings(ms)
+            halogens = _F.find_halogen_donors(ms)
+        else:
+            charged, rings, halogens = _cache
+        for f in charged:
             if idx in f.atoms:
                 mids.append(f.moiety_id)
                 roles.append("%s (%s)" % (f.kind, f.note) if f.note else f.kind)
-        for f in _F.find_aromatic_rings(ms):
+        for f in rings:
             if idx in f.atoms:
                 mids.append(f.moiety_id)
                 roles.append("aromatic ring")
-        for f in _F.find_halogen_donors(ms):
+        for f in halogens:
             if idx in f.atoms:
                 mids.append(f.moiety_id)
                 roles.append("halogen-bond donor")
@@ -161,7 +167,7 @@ class Handbook:
                 seen.add(e["id"])
                 entries.append(e)
 
-        highlight = self.moiety_atoms(ms, idx, mids)
+        highlight = self.moiety_atoms(ms, idx, mids, _rings=rings, _charged=charged)
         ann = self.annotations_for(mids)
         warn = []
         for e in entries:
@@ -278,14 +284,14 @@ class Handbook:
                     out.append(ann)
         return out
 
-    def label_for_atom(self, ms, idx, quantity="pKBHX"):
+    def label_for_atom(self, ms, idx, quantity="pKBHX", _hit=None):
         """One compact string for a 3D atom label, or None.
 
         Prefers the parent compound's own cited value and keeps the family
         range beside it, so the number is anchored on something real while
         still showing how far substitution can move it.
         """
-        hit = self.for_atom(ms, idx)
+        hit = _hit if _hit is not None else self.for_atom(ms, idx)
         for a in hit.annotations:
             if a["quantity"] != quantity:
                 continue
@@ -327,6 +333,8 @@ class Handbook:
         """
         out = {}
         seen = set()
+        cache = (_F.find_charged_groups(ms), _F.find_aromatic_rings(ms),
+                 _F.find_halogen_donors(ms))
         for i in range(ms.n_atoms):
             if ligand_only and not ms.is_ligand[i]:
                 continue
@@ -335,11 +343,11 @@ class Handbook:
                 continue
             if heteroatoms_only and el == "C":
                 continue
-            lab = self.label_for_atom(ms, i, quantity)
+            hit = self.for_atom(ms, i, _cache=cache)
+            lab = self.label_for_atom(ms, i, quantity, _hit=hit)
             if not lab:
                 continue
             if deduplicate:
-                hit = self.for_atom(ms, i)
                 key = (lab, frozenset(hit.highlight))
                 if key in seen:
                     continue
@@ -349,7 +357,7 @@ class Handbook:
 
     # ----------------------------------------------------------- moieties
 
-    def moiety_atoms(self, ms, idx, moiety_ids):
+    def moiety_atoms(self, ms, idx, moiety_ids, _rings=None, _charged=None):
         """Which atoms to highlight for the moiety the user clicked.
 
         Highlighting only the clicked atom is unhelpful: the chemistry lives
@@ -357,13 +365,12 @@ class Handbook:
         a ring highlights the whole ring.
         """
         atoms = {idx}
-        el = str(ms.element[idx])
         mset = set(moiety_ids)
 
-        for f in _F.find_aromatic_rings(ms):
+        for f in (_rings if _rings is not None else _F.find_aromatic_rings(ms)):
             if idx in f.atoms:
                 atoms.update(f.atoms)
-        for f in _F.find_charged_groups(ms):
+        for f in (_charged if _charged is not None else _F.find_charged_groups(ms)):
             if idx in f.atoms:
                 atoms.update(f.atoms)
 
@@ -391,10 +398,6 @@ class Handbook:
             atoms.update(heavy)
         # a donor is only meaningful with its hydrogen
         atoms.update(int(h) for h in ms.attached_hydrogens(idx))
-        if el in ("N", "O", "S"):
-            for h in heavy:
-                if str(ms.element[h]) == "H":
-                    atoms.add(h)
         return tuple(sorted(atoms))
 
     # --------------------------------------------------------------- misc

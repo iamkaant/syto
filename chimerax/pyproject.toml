@@ -42,7 +42,9 @@ custom-init = false
 "src/_vendor/hitpicking/io" = ["*.py"]
 "src/_vendor/hitpicking/perceive" = ["*.py"]
 "src/_vendor/hitpicking/nci" = ["*.py"]
+"src/_vendor/hitpicking/strain" = ["*.py"]
 "src/_vendor/hitpicking/handbook" = ["*.py"]
+"src/_vendor/hitpicking/al" = ["*.py"]
 
 [chimerax.tool."Hit Picking Handbook"]
 category = "Binding Analysis"

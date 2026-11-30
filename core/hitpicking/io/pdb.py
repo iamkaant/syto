@@ -57,7 +57,8 @@ def read_pdb(path, keep_waters: bool = True, keep_altloc: str = "A",
                 except ValueError:
                     rs = 0
                 el_field = ln[76:78].strip()
-                el = normalize_element(el_field) if el_field else _element_from_name(name)
+                el = (normalize_element(el_field) if el_field
+                      else _element_from_name(name, rn, rec))
 
                 if rn in T.WATER_RESNAMES:
                     part = PART_WATER
@@ -119,7 +120,15 @@ def read_pdb(path, keep_waters: bool = True, keep_altloc: str = "A",
     )
 
     if not keep_waters:
-        ms = ms.subset(~ms.is_water)
+        keep_mask = ~ms.is_water
+        old_to_new = np.full(ms.n_atoms, -1, dtype=np.int64)
+        old_to_new[keep_mask] = np.arange(int(keep_mask.sum()), dtype=np.int64)
+        serial_to_idx = {
+            ser: int(old_to_new[idx])
+            for ser, idx in serial_to_idx.items()
+            if old_to_new[idx] >= 0
+        }
+        ms = ms.subset(keep_mask)
 
     ms.bonds = infer_bonds(ms)
     ms._adj = None
@@ -149,17 +158,28 @@ def _merge_conect(ms, conect, serial_to_idx):
         ms._adj = None
 
 
-def _element_from_name(name: str) -> str:
+def _element_from_name(name: str, res_name: str = "", rec: str = "ATOM  ") -> str:
     """Fallback when columns 77-78 are missing (older/edited PDB files)."""
     s = name.strip()
     if not s:
         return "C"
     if s[0].isdigit():
         s = s[1:]
+    if not s:
+        return "C"
+    rn = (res_name or "").strip().upper()
     two = s[:2].capitalize()
+    # Standard amino-acid ATOM records use 1-letter elements (so CA is alpha
+    # carbon, not Calcium), except selenomethionine's SE.
+    if rn in T.STANDARD_AA:
+        if rn == "MSE" and two == "Se":
+            return "Se"
+        return s[0].upper()
+    if rec == "ATOM  " and rn not in T.ION_RESNAMES:
+        return s[0].upper()
     if two in ("Cl", "Br", "Zn", "Mg", "Ca", "Na", "Fe", "Mn", "Cu", "Se"):
         return two
-    return s[0].upper() if s else "C"
+    return s[0].upper()
 
 
 def _perceive_unknown_residues(ms):

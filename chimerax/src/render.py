@@ -610,7 +610,9 @@ def interaction_label_text(it, show_lengths=True, show_angles=False,
             if v is None or v != v:          # NaN: not measurable
                 continue
             name = _short_angle(k)
-            if show_limits and k in crit.angles:
+            if k in ("offset", "centroid"):
+                parts.append("%s%.1fA" % (name, v))
+            elif show_limits and k in crit.angles:
                 limit, ideal = crit.angles[k]
                 bound = ("%g+" % limit) if ideal >= limit else ("<%g" % limit)
                 parts.append("%s%.0f[%s]" % (name, v, bound))

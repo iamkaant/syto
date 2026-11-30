@@ -112,13 +112,20 @@ class Worklist:
     def _after_rating(self):
         """A grade was just given: drop those poses and move on."""
         graded = []
+        selected = set()
+        try:
+            selected = set(self.tool.struct_table.selected or [])
+        except Exception:
+            pass
         for st in self.queue:
             try:
                 now = (getattr(st, "viewdock_data", None) or {}).get(
                     "rating", 0)
             except Exception:
                 continue
-            if now != self._was.get(id(st), 0):
+            # Drop when rating changed, or when the user explicitly re-confirmed
+            # the currently selected pose's existing rating (e.g. disagreement).
+            if now != self._was.get(id(st), 0) or (st in selected and now > 0):
                 graded.append(st)
         if graded:
             self.done += len(graded)
@@ -127,11 +134,24 @@ class Worklist:
         if not self.queue:
             self._finish()
 
+    def mark_graded(self, structure):
+        """Advance the queue when graded from the Learn panel buttons."""
+        if structure in self.queue:
+            self.done += 1
+            self.queue = [s for s in self.queue if s is not structure]
+        self._show(select_first=True)
+        if not self.queue:
+            self._finish()
+
     def _show(self, select_first=False):
         tool = self.tool
+        if getattr(tool, "deleted", False):
+            self.remove(restore=False)
+            return
         # a pose whose model was closed is no longer ours to show
         self.queue = [s for s in self.queue if getattr(s, "id", None)]
         if not self.queue:
+            self._finish()
             return
         try:
             if list(tool.struct_table.data) != self.queue:
@@ -183,6 +203,11 @@ class Worklist:
             "hitpick: worklist finished - %d pose(s) graded%s. "
             "Train, then ask for another batch: hitpick learn worklist"
             % (n, (" from " + self.label) if self.label else ""))
+        try:
+            from .cmd import _refresh_learn_panel
+            _refresh_learn_panel(self.session)
+        except Exception:
+            pass
 
     # -------------------------------------------------------------- state
 
@@ -192,7 +217,11 @@ class Worklist:
 
 
 def current(session):
-    return _ACTIVE.get(session)
+    wl = _ACTIVE.get(session)
+    if wl is not None and getattr(wl.tool, "deleted", False):
+        wl.remove(restore=False)
+        return None
+    return wl
 
 
 def stop(session):

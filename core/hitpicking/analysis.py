@@ -74,9 +74,7 @@ class Options:
         self.handbook_on_click = handbook_on_click
         self.annotate_atom_values = annotate_atom_values
         self.use_active_learning = use_active_learning
-        # display the receptor residues the interactions point at. A
-        # display change to the user's own models, so it is off until
-        # asked for and it is undoable.
+        # display the receptor residues the interactions point at (undoable).
         self.reveal_partners = reveal_partners
 
     def to_dict(self):

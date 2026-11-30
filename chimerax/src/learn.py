@@ -70,16 +70,19 @@ class LearnState:
     def suggest_score_terms(self, refresh=False):
         """What to feed the model, with the evidence.
 
-        Cached on the number of loaded poses: the panel asks for this on
-        every refresh, and walking a few thousand ViewDock structures each
-        time a pose is clicked would be felt.
+        Cached on the loaded pose count + observed score count: the panel
+        asks for this on every refresh, and walking a few thousand ViewDock
+        structures each time a pose is clicked would be felt.
         """
         from hitpicking.al import scoreterms
         from . import viewdock_link as vl
         try:
-            n = len(vl.rated_structures(self.session))
+            structs = vl.rated_structures(self.session)
+            n = (len(structs),
+                 id(structs[0]) if structs else 0,
+                 len(self.learner.scores))
         except Exception:
-            n = -1
+            n = (-1, 0, len(self.learner.scores))
         if not refresh and self._score_cache and self._score_cache[0] == n:
             return self._score_cache[1]
         info = scoreterms.suggest(self.available_scores())
@@ -103,14 +106,23 @@ class LearnState:
         so grading in ViewDock before pressing "Analyse poses" lost the lot.
         """
         from . import viewdock_link as vl
+        vd_pulled = getattr(self, "_vd_pulled", None)
+        if vd_pulled is None:
+            vd_pulled = self._vd_pulled = set()
         n = waiting = 0
-        for structure, rating in vl.rated_poses(self.session):
+        for structure, rating in vl.iter_rated(self.session):
             key = self.key_for(structure)
+            if rating <= 0:
+                if key in vd_pulled and key not in self.assumed:
+                    self.learner.grades.set(key, None)
+                    vd_pulled.discard(key)
+                continue
             if key not in self.learner.features:
                 waiting += 1
                 continue
             if self.learner.grades.rank(key) != int(rating) - 1:
                 self.learner.grade(key, int(rating) - 1)
+            vd_pulled.add(key)
             # A real click always wins over an assumption, and stops being
             # counted as one.
             self.assumed.discard(key)
@@ -262,6 +274,11 @@ class LearnSession(StateManager):
 
     def take_snapshot(self, session, flags):
         st = _SESSIONS.get(session)
+        if st is not None:
+            try:
+                st.pull_viewdock_ratings()
+            except Exception:
+                pass
         lr = st.learner if st is not None else None
         grades = {}
         if lr is not None:
@@ -297,8 +314,9 @@ class LearnSession(StateManager):
             except Exception:
                 continue
         terms = data.get("score_terms")
-        if terms:
-            lr.score_terms = list(terms)
+        if terms is not None:
+            from hitpicking.al import scoreterms
+            lr.score_terms = scoreterms.normalize(terms)
         st.assumed = set(data.get("assumed") or [])
         st.assumed_grade = data.get("assumed_grade")
         n = len(data.get("grades") or {})
@@ -410,15 +428,19 @@ def collect(session, limit=None, quiet=False, job=None):
     from . import viewdock_link as vl
     from . import background
 
-    hp = get_state(session)
-    if not hp.ready:
-        from .cmd import hitpick_setup
-        hitpick_setup(session)
-        hp = get_state(session)
-
-    st = state(session)
     if job is None:
         job = background.Job(session, "analysing")
+
+    def _ensure_ready():
+        h = get_state(session)
+        if not h.ready:
+            from .cmd import hitpick_setup
+            hitpick_setup(session)
+            h = get_state(session)
+        return h
+
+    hp = job.on_main(_ensure_ready)
+    st = job.on_main(state, session)
 
     # Rated poses first. Analysing is the slow step and a real session can
     # hold a few thousand poses, so putting the graded ones at the front
@@ -437,14 +459,18 @@ def collect(session, limit=None, quiet=False, job=None):
     if not structures:
         return 0
 
-    todo = []
-    for s in structures:
-        if s is hp.receptor_model:
-            continue
-        key = st.key_for(s)
-        if key in st.learner.features:
-            continue
-        todo.append((s, key))
+    def _plan_todo():
+        plan = []
+        for s in structures:
+            if s is hp.receptor_model:
+                continue
+            key = st.key_for(s)
+            if key in st.learner.features:
+                continue
+            plan.append((s, key))
+        return plan, tuple(st.learner.score_terms)
+
+    todo, score_terms = job.on_main(_plan_todo)
 
     done = 0
     total = len(todo)
@@ -462,13 +488,14 @@ def collect(session, limit=None, quiet=False, job=None):
         # dict being written from one thread while another walks it raises
         # "changed size during iteration" at random.
         from hitpicking.al.features import pose_features
-        vector = pose_features(result, terms=st.learner.score_terms)
+        vector = pose_features(result, terms=score_terms)
         job.on_main(_store, st, key, s, vector, result.scores)
         done += 1
         if done % 5 == 0 or done == total:
             job.report(done, total, "analysed %d of %d poses" % (done, total))
             if not quiet:
-                session.logger.status(
+                job.on_main(
+                    session.logger.status,
                     "hitpick learn: analysed %d of %d poses" % (done, total))
     return done
 
@@ -534,6 +561,10 @@ def apply_predictions(session):
 def save(session, path):
     import json
     st = state(session)
+    try:
+        st.pull_viewdock_ratings()
+    except Exception:
+        pass
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(st.learner.state(), fh)
     return path
@@ -542,8 +573,60 @@ def save(session, path):
 def load(session, path):
     import json
     from hitpicking.al import Learner
+    from hitpicking.al.features import SCORE_SLICE, score_block
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     st = state(session)
-    st.learner = Learner.from_state(data)
+    prev = st.learner
+    if data.get("feature_version") is None and not data.get("committee"):
+        # Legacy grades-only party.json from the web front end
+        loaded = Learner(seed=0, score_terms=prev.score_terms)
+    else:
+        loaded = Learner.from_state(data)
+    # Also honour web-style human_grades and translate web "0|name" keys to
+    # ChimeraX "<id_string>|name" keys when matching loaded poses exist.
+    human = data.get("human_grades") or {}
+    if human and not loaded.grades:
+        for k, v in human.items():
+            try:
+                loaded.grades.set(k, v)
+            except ValueError:
+                pass
+    try:
+        from . import viewdock_link as vl
+        by_name = {}
+        for s in vl.rated_structures(session):
+            cx_key = st.key_for(s)
+            nm = cx_key.split("|", 1)[-1]
+            by_name.setdefault(nm, []).append(cx_key)
+        if by_name:
+            remapped = {}
+            used = set()
+            for k, r in list(loaded.grades._by_key.items()):
+                head, sep, nm = str(k).partition("|")
+                if sep and head.isdigit() and nm in by_name:
+                    cand = next((ck for ck in by_name[nm] if ck not in used), None)
+                    if cand is not None:
+                        remapped[cand] = r
+                        used.add(cand)
+                        continue
+                remapped[k] = r
+            loaded.grades._by_key = remapped
+    except Exception:
+        pass
+    # Preserve already-collected feature vectors (rewriting score slots to
+    # match the loaded model's score_terms so predictions stay consistent).
+    for k, vec in prev.features.items():
+        sc = prev.scores.get(k)
+        v = vec.copy()
+        if prev.score_terms != loaded.score_terms:
+            v[SCORE_SLICE] = score_block(sc, loaded.score_terms)
+        loaded.add_features(k, v, scores=sc)
+    st.learner = loaded
+    st.assumed.clear()
+    st.assumed_grade = None
+    st.last_ranked = []
+    st._score_cache = None
+    if hasattr(st, "_vd_pulled"):
+        st._vd_pulled.clear()
     return st.learner

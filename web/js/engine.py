@@ -106,13 +106,34 @@ def _read_ligands(path, limit=None, fmt=None):
 
 # ------------------------------------------------------------------ set up
 
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _reset_al():
+    _STATE["last"] = None
+    _STATE["learner"] = None
+    _STATE["grades"] = {}
+    _STATE["keys"] = {}
+    _STATE["summary"] = {}
+
+
 def setup(receptor_name, receptor_text):
     """Perceive the receptor once; every pose is then cheap."""
     p = _path(receptor_name, receptor_text)
-    rec = read_pdb(p)
+    try:
+        rec = read_pdb(p)
+    finally:
+        _unlink(p)
+    prev_rec = _STATE.get("receptor")
     ctx = ReceptorContext(rec, Options())
     _STATE["context"] = ctx
     _STATE["receptor"] = receptor_name
+    if prev_rec is not None and prev_rec != receptor_name:
+        _reset_al()
     hb = handbook()
     return _json({
         "receptor": receptor_name,
@@ -141,7 +162,10 @@ def load_poses(name, text, limit=None):
     misnamed = not named.endswith(
         ".mol2" if fmt == "mol2" else (".sdf", ".sd", ".mol"))
     p = _path(name, text)
-    poses = _read_ligands(p, int(limit) if limit else None, fmt)
+    try:
+        poses = _read_ligands(p, int(limit) if limit else None, fmt)
+    finally:
+        _unlink(p)
     # Zero molecules is a failure, and it has to be said HERE. Storing an
     # empty list made the next call complain instead, about a step the
     # user had already done ("load poses first"), with a traceback.
@@ -151,6 +175,7 @@ def load_poses(name, text, limit=None):
             % (name, fmt,
                " (decided by its contents, not its name)" if misnamed else ""))
     _STATE["poses"] = poses
+    _reset_al()
     return _json({
         "file": name,
         "format": fmt,
@@ -172,14 +197,15 @@ def _maybe_list(value):
     Everything crossing from the page goes through here rather than being
     trusted to be a Python type, because the failure mode is a TypeError
     deep inside the core rather than a clear complaint at the boundary.
+    An explicit empty list [] is preserved (meaning "show nothing") rather
+    than collapsing to None (which would silently restore all defaults).
     """
     if value is None:
         return None
     try:
-        items = list(value)
+        return list(value)
     except TypeError:
         return None
-    return items or None
 
 
 def analyse(index=0, enabled=None, strain=True, stranded_donors=True,
@@ -195,8 +221,9 @@ def analyse(index=0, enabled=None, strain=True, stranded_donors=True,
         raise IndexError("pose %d of %d" % (i, len(poses)))
     opts = Options()
     kinds = _maybe_list(enabled)
-    if kinds:
+    if kinds is not None:
         opts.enabled_nci = set(kinds)
+    opts.include_weak_hbonds = "weak_hbond" in opts.enabled_nci
     opts.detect_strain = bool(strain)
     opts.stranded_donors = bool(stranded_donors)
     opts.stranded_acceptors = bool(stranded_acceptors)
@@ -244,8 +271,23 @@ def _learner():
     which is the same reason the ChimeraX bundle defers them.
     """
     if _STATE.get("learner") is None:
-        from hitpicking.al import Learner
-        _STATE["learner"] = Learner(seed=0)
+        from hitpicking.al import Learner, scoreterms
+        terms = None
+        poses = _STATE.get("poses") or []
+        if poses:
+            samples = []
+            for ms in poses[:200]:
+                sc = {k: v for k, v in (ms.meta.get("dock") or {}).items()
+                      if isinstance(v, float)}
+                sc.update({k: v for k, v in (ms.meta.get("props") or {}).items()
+                           if isinstance(v, float)})
+                if sc:
+                    samples.append(sc)
+            if samples:
+                sug = scoreterms.suggest(samples)
+                if sug.get("terms"):
+                    terms = sug["terms"]
+        _STATE["learner"] = Learner(seed=0, score_terms=terms)
     return _STATE["learner"]
 
 
@@ -424,6 +466,8 @@ def save_party():
     is the same thing `hitpick learn save` writes, so a party started in
     the browser can be finished in ChimeraX.
     """
+    from hitpicking import FEATURE_VERSION
+    from hitpicking.al import DEFAULT_GRADES
     lr = _STATE.get("learner")
     human = dict(_STATE.get("grades") or {})
     if lr is None:
@@ -432,7 +476,12 @@ def save_party():
         # user's, which is the thing this whole change is about.
         if not human:
             raise RuntimeError("nothing to save yet")
-        return _json({"feature_version": None, "grades": {},
+        opts = list(DEFAULT_GRADES)
+        numeric_grades = {k: opts.index(v) for k, v in human.items()
+                          if v in opts}
+        return _json({"feature_version": FEATURE_VERSION,
+                      "options": opts,
+                      "grades": numeric_grades,
                       "human_grades": human,
                       "poses": {str(i): _key(i)
                                 for i in range(len(_STATE.get("poses") or []))},
@@ -455,40 +504,70 @@ def load_party(text):
     is reported rather than quietly dropped - a party that loses half its
     opinions in silence is worse than one that refuses to load.
     """
-    from hitpicking.al import Learner
+    from hitpicking.al import DEFAULT_GRADES, Learner
     data = json.loads(text) if isinstance(text, str) else dict(text)
     human = dict(data.get("human_grades") or {})
     if data.get("feature_version") is None and not data.get("committee"):
-        # grades only, saved before anything was analysed
+        # grades only, saved before anything was analysed (legacy format)
         lr = _STATE.get("learner")
     else:
         lr = Learner.from_state(data)
         _STATE["learner"] = lr
-    if lr is not None and not human:
-        # a party saved before grades were kept separately
-        human = {k: lr.grades.options[v]
+    opts = list(lr.grades.options) if lr is not None else list(
+        data.get("options") or DEFAULT_GRADES)
+    if not human:
+        # a party saved by ChimeraX (or before grades were kept separately)
+        human = {k: opts[int(v)]
                  for k, v in (data.get("grades") or {}).items()
-                 if 0 <= int(v) < len(lr.grades.options)}
-    _STATE["grades"] = human
+                 if 0 <= int(v) < len(opts)}
+
+    have = {}
+    by_name = {}
+    poses = _STATE["poses"]
+    for i in range(len(poses)):
+        k = _key(i)
+        have[k] = i
+        by_name.setdefault(_pose_name(poses[i], i), []).append((i, k))
+
+    resolved = {}
+    grades_by_index = {}
+    used_indices = set()
+    matched, orphan = 0, []
+    for key, value in human.items():
+        if key in have:
+            idx = have[key]
+            resolved[key] = value
+            grades_by_index[str(idx)] = value
+            used_indices.add(idx)
+            matched += 1
+            continue
+        # ChimeraX keys poses as "<model_id>|<name>" (e.g. "2.1|ZINC000123");
+        # translate those to this file's pose index when the name matches.
+        head, sep, nm = str(key).partition("|")
+        if sep and "." in head and nm in by_name:
+            cand = next(((i, k) for i, k in by_name[nm]
+                         if i not in used_indices), None)
+            if cand is not None:
+                idx, web_key = cand
+                resolved[web_key] = value
+                grades_by_index[str(idx)] = value
+                used_indices.add(idx)
+                matched += 1
+                continue
+        orphan.append(key)
+
+    _STATE["grades"] = resolved
     if lr is not None:
-        for key, value in human.items():
+        lr.grades._by_key.clear()
+        for key, value in resolved.items():
             if key in lr.features:
                 lr.grade(key, value)
 
-    have = {}
-    poses = _STATE["poses"]
-    for i in range(len(poses)):
-        have[_key(i)] = i
-    matched, orphan = 0, []
-    for key in list(human):
-        if key in have:
-            matched += 1
-        else:
-            orphan.append(key)
     d = json.loads(al_status())
     d["restored"] = matched
     d["unmatched"] = len(orphan)
     d["unmatched_names"] = [k.split("|", 1)[-1] for k in orphan[:8]]
+    d["grades_by_index"] = grades_by_index
     return _json(d)
 
 
@@ -629,22 +708,42 @@ def scene(index=None):
                 return [xyz(a)], False
         return [xyz(ats[0])], False
 
+    def closest_pair(lig_atoms, rec_atoms):
+        """Closest heteroatom pair for group interactions (matches ChimeraX)."""
+        la = [int(a) for a in lig_atoms if str(ms.element[int(a)]) not in ("C", "H")] or [int(lig_atoms[0])]
+        ra = [int(b) for b in rec_atoms if str(ms.element[int(b)]) not in ("C", "H")] or [int(rec_atoms[0])]
+        best = None
+        for a in la:
+            for b in ra:
+                d = ms.distance(a, b)
+                if best is None or d < best[0]:
+                    best = (d, a, b)
+        return best[1], best[2]
+
     lines = []
     for it in res.interactions:
         if not it.lig_atoms or not it.rec_atoms:
             continue
+        if it.kind == "salt_bridge":
+            ia, ib = closest_pair(it.lig_atoms, it.rec_atoms)
+        else:
+            ia, ib = int(it.lig_atoms[0]), int(it.rec_atoms[0])
         row = {
             "kind": it.kind,
             "quality": round(float(it.quality), 3),
             "distance": round(float(it.distance), 3),
             "label": it.label,
-            "a": xyz(it.lig_atoms[0]),
-            "b": xyz(it.rec_atoms[0]),
+            "a": xyz(ia),
+            "b": xyz(ib),
             "flags": list(it.flags or ()),
         }
         if it.kind in CENTROID_KINDS:
             a_pts, a_ring = endpoint(it.lig_atoms)
             b_pts, b_ring = endpoint(it.rec_atoms)
+            if not a_ring and a_pts:
+                row["a"] = a_pts[0]
+            if not b_ring and b_pts:
+                row["b"] = b_pts[0]
             row["a_span"] = a_pts
             row["b_span"] = b_pts
             row["spans"] = [bool(a_ring), bool(b_ring)]

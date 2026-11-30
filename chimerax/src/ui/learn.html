@@ -82,12 +82,12 @@
   table.terms tr.off td { color:var(--muted); }
   svg { width:100%; height:auto; display:block; }
   .ax { font-size:8px; fill:var(--muted); }
-.bar { height:5px; border-radius:3px; background:var(--line,#3a3a3a);
-        margin-top:6px; overflow:hidden; }
-#barfill { height:100%; width:0%; border-radius:3px; background:var(--accent,#5b9bd5);
-           transition:width .2s linear; }
-#barfill.indef { width:40%; animation:slide 1.1s ease-in-out infinite alternate; }
-@keyframes slide { from { margin-left:0 } to { margin-left:60% } }
+  .progbar { height:5px; border-radius:3px; background:var(--line,#3a3a3a);
+             margin-top:6px; overflow:hidden; }
+  #barfill { height:100%; width:0%; border-radius:3px; background:var(--accent,#5b9bd5);
+             transition:width .2s linear; }
+  #barfill.indef { width:40%; animation:slide 1.1s ease-in-out infinite alternate; }
+  @keyframes slide { from { margin-left:0 } to { margin-left:60% } }
 </style>
 </head>
 <body>
@@ -99,7 +99,7 @@
     <span id="runmsg" style="flex:1"></span>
     <button id="cancelbtn" onclick="hp('cancel')">Cancel</button>
   </div>
-  <div class="bar"><div id="barfill"></div></div>
+  <div class="progbar"><div id="barfill"></div></div>
 </div>
 
 <div id="assume" style="display:none"></div>
@@ -118,10 +118,10 @@
 <h2>Model</h2>
 <div class="card">
   <div class="row" style="gap:6px;flex-wrap:wrap">
-    <button onclick="hp('collect')">Analyse poses</button>
+    <button id="collectbtn" onclick="hp('collect')">Analyse poses</button>
     <button class="primary" id="trainbtn" onclick="hp('train')">Train</button>
-    <button onclick="hp('save')">Save&hellip;</button>
-    <button onclick="hp('load')">Load&hellip;</button>
+    <button id="savebtn" onclick="hp('save')">Save&hellip;</button>
+    <button id="loadbtn" onclick="hp('load')">Load&hellip;</button>
   </div>
   <div id="modelinfo" class="tiny muted" style="margin-top:7px"></div>
   <div id="curve"></div>
@@ -160,8 +160,8 @@ function hp(action, params) {
   window.location.href = "hplearn:/" + action + (q.length ? "?" + q.join("&") : "");
 }
 function esc(s) {
-  return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
-    return ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"})[c]; });
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"})[c]; });
 }
 var HELP = {
   uncertainty: "The committee disagrees with itself most about these, so "
@@ -208,8 +208,9 @@ window.hpLearnState = function (s) {
     rel.style.display = "none";
   }
   // Nothing that starts more work makes sense while a job is going.
-  ["b-bad","b-maybe","b-good"].forEach(function (id) {
-    document.getElementById(id).disabled = !!r;
+  ["b-bad","b-maybe","b-good","collectbtn","savebtn","loadbtn"].forEach(function (id) {
+    var btn = document.getElementById(id);
+    if (btn) btn.disabled = !!r;
   });
 
   renderAssume(st);
@@ -311,8 +312,9 @@ function renderTerms(s) {
            + t.live + " of " + t.slots;
 
   var over = chosen.length >= t.slots;
+  var shouldOpen = chosen.length > 0 && !t.live && avail.length > 0;
   el.innerHTML = '<details class="fold" id="termfold"'
-    + (t.live || !avail.length ? "" : " open") + ">"
+    + (shouldOpen ? " open" : "") + ">"
     + "<summary>Docking score terms <i class=\"sum\">" + sum
     + "</i></summary>"
     + '<div class="' + cls + '" style="margin:3px 0 6px">' + head + "</div>"
@@ -420,7 +422,7 @@ function renderCurrent(s) {
   ["bad", "maybe", "good"].forEach(function (g) {
     var b = document.getElementById("b-" + g);
     b.classList.toggle("on", !!(c && c.grade === g));
-    b.disabled = !c;
+    b.disabled = !c || !!s.running;
   });
   if (!c) {
     el.innerHTML = '<p class="empty">No pose displayed. Select one in '
@@ -460,8 +462,8 @@ function renderSuggestions(s) {
   var h = "<table>";
   rows.forEach(function (r) {
     var pct = max > 0 ? Math.round(100 * r.uncertainty / max) : 0;
-    h += '<tr class="pick" onclick="hp(\'show\',{key:\'' + esc(r.key)
-      + '\'})"><td style="width:52px">'
+    h += '<tr class="pick" data-key="' + esc(r.key)
+      + '"><td style="width:52px">'
       + '<span class="bar"><i style="width:' + pct + '%"></i></span></td>'
       + "<td><b>" + esc(r.name) + "</b>"
       + ' <span class="tiny muted">predicts ' + esc(r.grade) + "</span>"
@@ -472,6 +474,11 @@ function renderSuggestions(s) {
   });
   h += "</table>";
   el.innerHTML = h;
+  [].slice.call(el.querySelectorAll("tr.pick")).forEach(function (tr) {
+    tr.addEventListener("click", function () {
+      hp("show", {key: tr.getAttribute("data-key")});
+    });
+  });
 }
 
 function renderCurve(pts) {

@@ -81,7 +81,10 @@ self.addEventListener("activate", (e) => {
 // falling back to the cache, so being online always means being current
 // and being offline still works.
 function isPinned(url) {
-  return url.pathname.includes("/vendor/");
+  // hitpicking.zip is OUR changing core package; keep it network-first with
+  // index.html / worker.js / engine.py so deploys never mix old core with new JS.
+  return url.pathname.includes("/vendor/")
+    && !url.pathname.endsWith("/hitpicking.zip");
 }
 
 self.addEventListener("fetch", (e) => {
@@ -90,11 +93,12 @@ self.addEventListener("fetch", (e) => {
 
   if (isPinned(url)) {
     e.respondWith((async () => {
-      const hit = await caches.match(e.request);
+      const cache = await caches.open(CACHE);
+      const hit = await cache.match(e.request);
       if (hit) return hit;
       const res = await fetch(e.request);
       if (res && res.ok && res.type === "basic") {
-        (await caches.open(CACHE)).put(e.request, res.clone());
+        cache.put(e.request, res.clone());
       }
       return res;
     })());
@@ -109,10 +113,12 @@ self.addEventListener("fetch", (e) => {
       }
       return res;
     } catch (err) {
-      const hit = await caches.match(e.request);
+      const cache = await caches.open(CACHE);
+      const hit = (await cache.match(e.request))
+               || (await cache.match(e.request, {ignoreSearch: true}));
       if (hit) return hit;
-      if (e.request.mode === "navigate") {
-        const page = await caches.match("./index.html");
+      if (e.request.mode === "navigate" && e.request.destination === "document") {
+        const page = await cache.match("./index.html");
         if (page) return page;
       }
       throw err;

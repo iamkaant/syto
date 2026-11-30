@@ -155,6 +155,7 @@ def _install_selection_listener(session):
             return
         s.last_hit = hit
         s.last_torsion = None      # an atom click is not a torsion question
+        render.clear_torsion(session, s.all_atoms)
         _log_hit(session, hit)
         s.notify()
 
@@ -180,10 +181,12 @@ def _explain_bond(session, st, bond):
         st.last_torsion = t
         render.show_torsion(session, t, st.all_atoms)
         ms = st.molsys
+        from html import escape as _esc
         session.logger.info(
             "<b>%s &mdash; %s - %s</b>"
-            % (t.subtype or t.bond_type, ms.atom_label(t.bond[0]),
-               ms.atom_label(t.bond[1])), is_html=True)
+            % (_esc(str(t.subtype or t.bond_type)),
+               _esc(ms.atom_label(t.bond[0])),
+               _esc(ms.atom_label(t.bond[1]))), is_html=True)
         session.logger.info(
             "   measured %.1f deg over %s"
             % (t.angle, " - ".join(ms.atom_label(a) for a in t.atoms)))
@@ -207,6 +210,7 @@ def hitpick_autoexplain(session, enable=True):
     st.options.handbook_on_click = bool(enable)
     session.logger.info("hitpick: explain-on-select is %s"
                         % ("on" if enable else "off"))
+    st.notify()
     return st.options.handbook_on_click
 
 
@@ -253,6 +257,8 @@ def hitpick_setup(session, receptor=None, ligand=None):
 
     if ligand is not None:
         hitpick_analyze(session, ligand)
+    else:
+        st.notify()
     return _state_summary(st)
 
 
@@ -294,6 +300,12 @@ def hitpick_analyze(session, ligand=None):
 
 
 def _analyze_pose(session, st, lig):
+    if st.ligand_model is not None and st.ligand_model is not lig:
+        if st.all_atoms:
+            render.clear_torsion(session, st.all_atoms)
+            render.clear_label_layer(session, st.all_atoms, render.LAYER_VALUE)
+        st.last_hit = None
+        st.last_torsion = None
 
     st.ligand_model = lig
     # Receptor + this pose, in one index space: receptor first, as the core
@@ -306,8 +318,10 @@ def _analyze_pose(session, st, lig):
     from hitpicking.nci.detect import detect_interactions
     from hitpicking.perceive.features import perceive_all
     feats = perceive_all(ms)
+    include_weak = (st.options.include_weak_hbonds
+                    or "weak_hbond" in st.options.enabled_nci)
     res = detect_interactions(ms, enabled=st.options.enabled_nci,
-                              include_weak_hbonds=st.options.include_weak_hbonds,
+                              include_weak_hbonds=include_weak,
                               features=feats)
 
     strain = None
@@ -378,7 +392,7 @@ def _redraw(session, st):
                 show_limits=st.options.show_limits)
     else:
         render.clear_groups(session, render.CLASH_KINDS)
-    if st.options.show_strain_labels and st.options.annotate_atom_values is False:
+    if st.options.show_strain_labels:
         render.label_strain(session, st.result.strain, st.all_atoms)
     # ChimeraX draws a pseudobond only when both of its atoms are displayed,
     # and a protein opens as a cartoon with no atoms shown - so without this
@@ -423,8 +437,10 @@ def hitpick_show(session, types=None):
     st.options.enabled_nci |= want
     session.logger.info("hitpick: showing %s"
                         % ", ".join(sorted(st.options.enabled_nci)))
-    if st.result is not None:
+    if st.result is not None and getattr(st.ligand_model, "id", None) is not None:
         hitpick_analyze(session, st.ligand_model)
+    else:
+        st.notify()
     return sorted(st.options.enabled_nci)
 
 
@@ -438,8 +454,10 @@ def hitpick_hide(session, types=None):
     st.options.enabled_nci -= drop
     session.logger.info("hitpick: showing %s"
                         % (", ".join(sorted(st.options.enabled_nci)) or "nothing"))
-    if st.result is not None:
+    if st.result is not None and getattr(st.ligand_model, "id", None) is not None:
         hitpick_analyze(session, st.ligand_model)
+    else:
+        st.notify()
     return sorted(st.options.enabled_nci)
 
 
@@ -452,6 +470,7 @@ def hitpick_lengths(session, show=True):
     st.options.show_lengths = bool(show)
     if st.result is not None:
         _redraw(session, st)
+    st.notify()
     return st.options.show_lengths
 
 
@@ -526,6 +545,7 @@ def hitpick_width(session, width=None):
     if st.result is not None:
         _redraw(session, st)
     session.logger.info("hitpick: line width %.3f" % st.options.line_width)
+    st.notify()
     return st.options.line_width
 
 
@@ -548,8 +568,7 @@ def hitpick_panel(session, floating=True):
     if ok:
         session.logger.info(
             "hitpick: panel %s. Widen it past ~680 px and it lays out in two "
-            "columns; past ~1100 px, three."
-            % ("detached" if floating else "docked"))
+            "columns." % ("detached" if floating else "docked"))
     return ok
 
 
@@ -585,10 +604,12 @@ def hitpick_torsionprofile(session, all=False):
                               t.angle)
         if view is None:
             continue
+        from html import escape as _esc
         session.logger.info(
             "<b>%s &mdash; %s</b>"
-            % (view["label"], "%s - %s" % (ms.atom_label(t.bond[0]),
-                                           ms.atom_label(t.bond[1]))),
+            % (_esc(str(view["label"])),
+               _esc("%s - %s" % (ms.atom_label(t.bond[0]),
+                                 ms.atom_label(t.bond[1])))),
             is_html=True)
         for line in T.profile_text(view):
             session.logger.info(line.replace(" ", "&nbsp;"), is_html=True)
@@ -625,9 +646,11 @@ def hitpick_hover(session, show=True):
     if show:
         ok = hover.install(session)
         if not ok and not hover.is_installed(session):
+            st.options.hover_detail = False
             session.logger.warning(
                 "hitpick: the 'mouse hover' trigger does not exist yet - "
                 "hover over the 3D view once, then try again.")
+            st.notify()
             return False
         session.logger.info(
             "hitpick: hovering an atom now shows its role and basicity, and "
@@ -636,6 +659,7 @@ def hitpick_hover(session, show=True):
     else:
         hover.remove(session)
         session.logger.info("hitpick: ChimeraX's own hover balloon restored.")
+    st.notify()
     return st.options.hover_detail
 
 
@@ -657,7 +681,8 @@ def hitpick_torsions(session, all=False):
 
     ms = st.molsys
     log = session.logger
-    log.info("<b>torsions &mdash; %s</b>" % st.result.name, is_html=True)
+    from html import escape as _esc
+    log.info("<b>torsions &mdash; %s</b>" % _esc(str(st.result.name)), is_html=True)
     shown = 0
     for t in sorted(ts, key=lambda x: (not x.flagged, x.bond_type)):
         if not (all or t.flagged):
@@ -708,6 +733,7 @@ def hitpick_limits(session, show=True):
         "how the geometry sits in its envelope: green comfortably inside, "
         "amber well off ideal, red only just inside."
         % ("shown" if show else "hidden"))
+    st.notify()
     return st.options.show_limits
 
 
@@ -738,11 +764,12 @@ def hitpick_clashes(session, show=True):
     st = get_state(session)
     st.options.show_clashes = bool(show)
     st.options.detect_strain = bool(show) or st.options.detect_strain
-    if st.result is not None:
+    if st.result is not None and getattr(st.ligand_model, "id", None) is not None:
         hitpick_analyze(session, st.ligand_model)
     else:
         if not show:
             render.clear_groups(session, render.CLASH_KINDS)
+        st.notify()
     session.logger.info("hitpick: clashes are %s"
                         % ("shown" if show else "hidden"))
     return st.options.show_clashes
@@ -758,6 +785,7 @@ def hitpick_angles(session, show=True):
     st.options.show_angles = bool(show)
     if st.result is not None:
         _redraw(session, st)
+    st.notify()
     return st.options.show_angles
 
 
@@ -776,8 +804,9 @@ def hitpick_labels(session, quantity="pKBHX"):
         raise UserError("nothing analysed yet; run: hitpick analyze")
     q = (quantity or "").strip()
     if q.lower() in ("off", "none", "clear"):
-        render.clear_atom_labels(session, st.all_atoms)
+        render.clear_label_layer(session, st.all_atoms, render.LAYER_VALUE)
         st.options.annotate_atom_values = False
+        st.notify()
         return 0
     labels = st.handbook.annotate_system(st.molsys, q, ligand_only=True)
     if not labels:
@@ -786,6 +815,7 @@ def hitpick_labels(session, quantity="pKBHX"):
         return 0
     n = render.annotate_atoms(session, labels, st.all_atoms)
     st.options.annotate_atom_values = True
+    st.notify()
     session.logger.info("hitpick: labelled %d atoms with %s" % (n, q))
     session.logger.info(
         "hitpick: each label shows the UNSUBSTITUTED PARENT compound's value "
@@ -829,6 +859,8 @@ def hitpick_explain(session, atoms=None):
                         "run hitpick analyze first")
     hit = st.handbook.for_atom(st.molsys, idx)
     st.last_hit = hit
+    st.last_torsion = None
+    render.clear_torsion(session, st.all_atoms)
     _log_hit(session, hit)
     if hit.highlight:
         render.highlight(session, hit.highlight, st.all_atoms)
@@ -837,8 +869,9 @@ def hitpick_explain(session, atoms=None):
 
 
 def _log_hit(session, hit):
+    from html import escape as _esc
     log = session.logger
-    log.info("<b>%s</b>" % hit.title, is_html=True)
+    log.info("<b>%s</b>" % _esc(str(hit.title)), is_html=True)
     if not hit.entries:
         for w in hit.warnings:
             log.info("   " + w)
@@ -850,7 +883,7 @@ def _log_hit(session, hit):
                  % (a["quantity"], a["median"], a["min"], a["max"],
                     a["n"], flag))
     for e in hit.entries[:4]:
-        log.info("   <i>%s</i>" % e.get("title", e["id"]), is_html=True)
+        log.info("   <i>%s</i>" % _esc(str(e.get("title", e["id"]))), is_html=True)
         s = (e.get("summary") or "").strip()
         if s:
             log.info("      " + " ".join(s.split())[:300])
@@ -891,12 +924,14 @@ def hitpick_scale(session, quantity="pKBHX", all_elements=False):
             "hitpick: no %s data to plot (the scales with data are: %s)"
             % (quantity, ", ".join(sorted(QUANTITY_INFO))))
         return None
+    from html import escape as _esc
     if mids:
         session.logger.info("<b>%s scale &mdash; %s</b>"
-                            % (quantity, st.last_hit.title), is_html=True)
+                            % (_esc(str(quantity)), _esc(str(st.last_hit.title))),
+                            is_html=True)
     else:
         session.logger.info("<b>%s scale (click an atom to mark one)</b>"
-                            % quantity, is_html=True)
+                            % _esc(str(quantity)), is_html=True)
     for ln in lines:
         session.logger.info(ln.replace(" ", "&nbsp;"), is_html=True)
     session.logger.info("values from Laurence et al. 2009, "
@@ -916,14 +951,18 @@ def hitpick_report(session):
         raise UserError("nothing analysed yet; run: hitpick analyze")
     r = st.result
     log = session.logger
-    log.info("<b>hitpick: %s</b>" % r.name, is_html=True)
+    from html import escape as _esc
+    log.info("<b>hitpick: %s</b>" % _esc(str(r.name)), is_html=True)
     log.info("   " + render.legend_text(r.counts))
     for it in r.interactions:
         bits = ["%-18s" % it.kind, "q=%.2f" % it.quality,
                 "d=%.2f A" % it.distance]
         for k, v in it.angles.items():
-            if v == v:
-                bits.append("%s=%.0f" % (k, v))
+            if v is not None and v == v:
+                if k in ("offset", "centroid"):
+                    bits.append("%s=%.2f A" % (k, v))
+                else:
+                    bits.append("%s=%.0f" % (k, v))
         log.info("   " + "  ".join(bits) + "   " + it.label)
         for f in it.flags:
             log.info("        ! " + f)
@@ -1001,7 +1040,10 @@ def hitpick_learn_collect(session, limit=None, wait=False):
     ensure_ui(session)
     from . import learn, background
 
-    job = background.claim(session, "analysing")
+    try:
+        job = background.claim(session, "analysing")
+    except RuntimeError as e:
+        raise UserError(str(e))
 
     def work(j):
         return learn.collect(session, limit=limit, quiet=True, job=j)
@@ -1069,8 +1111,9 @@ def hitpick_learn_cancel(session):
     if job is None:
         session.logger.info("hitpick learn: nothing is running")
         return {"cancelled": False}
-    session.logger.info("hitpick learn: cancelling %s - it will stop after "
-                        "the pose in hand" % job.title)
+    unit = "the current epoch" if job.title == "training" else "the pose in hand"
+    session.logger.info("hitpick learn: cancelling %s - it will stop after %s"
+                        % (job.title, unit))
     background.cancel(session)
     return {"cancelled": True, "was": job.title}
 
@@ -1086,21 +1129,28 @@ def hitpick_learn_grade(session, grade, structure=None):
     st = get_state(session)
     ls = learn.state(session)
     s = structure or st.ligand_model
-    if s is None:
+    if s is None or getattr(s, "id", None) is None:
         raise UserError("no pose to grade; run hitpick analyze first")
     key = ls.key_for(s)
     if key not in ls.learner.features:
-        if st.result is None:
-            raise UserError("analyse the pose first: hitpick analyze")
-        ls.add(s, st.result)
+        if st.result is not None and s is st.ligand_model:
+            ls.add(s, st.result)
+        else:
+            if not st.ready:
+                hitpick_setup(session)
+                st = get_state(session)
+            res = learn._features_for(st, s, None)
+            ls.add(s, res)
     try:
         ls.learner.grade(key, grade)
     except ValueError as e:
         raise UserError(str(e))
+    ls.assumed.discard(key)
     from . import viewdock_link as vl
     rank = ls.learner.grades.rank(key)
     vl.set_rating(session, s, rank + 1)
     session.logger.info("hitpick learn: %s graded %s" % (s.name, grade))
+    _refresh_learn_panel(session)
     return ls.learner.grades.counts()
 
 
@@ -1239,14 +1289,17 @@ def hitpick_learn_train(session, epochs=120, wait=False):
     if not ok:
         raise UserError(why)
 
-    job = background.claim(session, "training")
+    try:
+        job = background.claim(session, "training")
+    except RuntimeError as e:
+        raise UserError(str(e))
     import time
     t0 = time.time()
 
     def work(j):
         j.report(0, epochs, "training on %d graded pose(s)"
                  % ls.learner.n_graded)
-        ls.learner.train(epochs=epochs)
+        ls.learner.train(epochs=epochs, cancel_check=j.checkpoint)
         return True
 
     def finished(j):
@@ -1388,7 +1441,7 @@ def hitpick_learn_worklist(session, count=20, strategy="uncertainty",
     session.logger.info(
         "hitpick learn: %d pose(s) queued in ViewDock, best first by %s. "
         "Grade with b/m/g and each one drops out as you go. "
-        "Stop early with: hitpick learn worklist off" % (n, strategy))
+        "Stop early with: hitpick learn worklist off true" % (n, strategy))
     _refresh_learn_panel(session)
     return {"queued": n, "strategy": strategy}
 
@@ -1483,16 +1536,26 @@ def hitpick_learn_terms(session, terms=None):
                                                known[t]["why"]) for t in dead))
 
     was_trained = ls.learner.committee is not None
+    prev_terms = ls.learner.score_terms
     n = ls.set_score_terms(wanted)
     chosen = list(ls.learner.score_terms)
+    changed = ls.learner.score_terms != prev_terms
+    if was_trained and changed:
+        from . import viewdock_link as vl
+        vl.clear_predictions(session)
     _score_term_report(session, info, chosen)
     if n:
         session.logger.info(
             "   rewrote the score columns on %d collected pose(s)%s"
             % (n, "; the trained model was discarded - retrain with "
                "'hitpick learn train'" if was_trained else ""))
+    elif was_trained and changed:
+        session.logger.info(
+            "   the trained model was discarded - retrain with "
+            "'hitpick learn train'")
     _refresh_learn_panel(session)
-    return {"terms": chosen, "changed": n, "retrain": bool(was_trained and n)}
+    return {"terms": chosen, "changed": n,
+            "retrain": bool(was_trained and changed)}
 
 
 hitpick_learn_terms_desc = CmdDesc(
@@ -1542,11 +1605,13 @@ hitpick_learn_save_desc = CmdDesc(required=[("path", StringArg)],
 def hitpick_learn_load(session, path):
     ensure_ui(session)
     from . import learn
+    import json
     try:
         learn.load(session, path)
-    except ValueError as e:
+    except (ValueError, OSError, json.JSONDecodeError) as e:
         raise UserError(str(e))
     session.logger.info("hitpick learn: loaded %s" % path)
+    _refresh_learn_panel(session)
     return hitpick_learn_status(session)
 
 
@@ -1557,8 +1622,14 @@ hitpick_learn_load_desc = CmdDesc(required=[("path", StringArg)],
 def hitpick_clear(session):
     st = get_state(session)
     n = render.clear_groups(session)
-    render.clear_atom_labels(session)
+    render.clear_stranded(session)
+    render.clear_torsion(session, st.all_atoms)
+    render.clear_atom_labels(session, st.all_atoms)
+    render.reveal_partners(session, None, None, show=False)
     st.result = None
+    st.last_hit = None
+    st.last_torsion = None
+    st.notify()
     return n
 
 

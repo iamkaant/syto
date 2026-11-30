@@ -15,6 +15,8 @@ the question being asked when someone points at a dashed line.
 
 from __future__ import annotations
 
+from html import escape as _esc
+
 HOVER_TRIGGER = "mouse hover"
 _HANDLERS = {}
 
@@ -108,26 +110,26 @@ def _describe_atom(st, atom):
         return None
     hit = st.handbook.for_atom(st.molsys, idx)
     rows = []
-    title = "%s" % atom
+    title = _esc("%s" % atom)
     if hit and hit.title:
         # the title already carries the role; keep the atom spec short
-        role = hit.title.split(" - ", 1)[-1]
+        role = _esc(hit.title.split(" - ", 1)[-1])
         rows.append(_row("role", role))
     for a in (hit.annotations if hit else [])[:3]:
         rep = a.get("representative")
         if rep and isinstance(rep.get("value"), (int, float)):
             val = "%.2f <span style='color:#777'>(%s)</span>" % (
-                float(rep["value"]), rep.get("compound", "parent"))
+                float(rep["value"]), _esc(str(rep.get("compound", "parent"))))
         else:
             val = "%.2f <span style='color:#777'>median</span>" % a["median"]
         val += " <span style='color:#777'>&nbsp;family %.1f to %.1f, n=%d</span>" \
                % (a["min"], a["max"], a["n"])
         if a.get("n_flagged"):
             val += " <span style='color:#c88214'>*</span>"
-        rows.append(_row(a["quantity"], val))
+        rows.append(_row(_esc(str(a["quantity"])), val))
     if hit and hit.warnings:
         rows.append(_row("", "<span style='color:#c88214'>%s</span>"
-                         % hit.warnings[0]))
+                         % _esc(str(hit.warnings[0]))))
     if not rows:
         return None
     return ("<div style='font-family:-apple-system,sans-serif;font-size:11px'>"
@@ -142,17 +144,66 @@ def _find_interaction(st, pb):
     kind = getattr(pb, "hitpick_kind", None)
     if kind is None:
         return None
+    cands = [it for it in st.result.interactions if it.kind == kind]
+    if not cands:
+        return None
+
+    # Prefer matching by drawn atom endpoints (or centroid coordinates for
+    # ring interactions) before falling back to length.
+    try:
+        a1, a2 = pb.atoms
+    except Exception:
+        a1 = a2 = None
+    i1 = st.atom_index(a1) if a1 is not None else None
+    i2 = st.atom_index(a2) if a2 is not None else None
+
+    if i1 is not None and i2 is not None:
+        for it in cands:
+            if ((i1 in it.lig_atoms and i2 in it.rec_atoms)
+                    or (i2 in it.lig_atoms and i1 in it.rec_atoms)):
+                return it
+
+    if (i1 is not None) ^ (i2 is not None):
+        known = i1 if i1 is not None else i2
+        narrow = [it for it in cands
+                  if known in it.lig_atoms or known in it.rec_atoms]
+        if narrow:
+            cands = narrow
+
+    # For centroid-to-centroid lines (pi-stacking), match ring centroid coords
+    # directly if available, and otherwise compare pb.length to centroid distance.
+    if a1 is not None and a2 is not None and st.molsys is not None:
+        try:
+            import numpy as np
+            p1 = np.asarray(a1.scene_coord, dtype=float)
+            p2 = np.asarray(a2.scene_coord, dtype=float)
+            best_pos = None
+            for it in cands:
+                if not it.lig_atoms or not it.rec_atoms:
+                    continue
+                c1 = st.molsys.xyz[list(it.lig_atoms)].mean(axis=0)
+                c2 = st.molsys.xyz[list(it.rec_atoms)].mean(axis=0)
+                err = min(float(np.linalg.norm(p1 - c1) + np.linalg.norm(p2 - c2)),
+                          float(np.linalg.norm(p1 - c2) + np.linalg.norm(p2 - c1)))
+                if best_pos is None or err < best_pos[0]:
+                    best_pos = (err, it)
+            if best_pos is not None and best_pos[0] < 0.5:
+                return best_pos[1]
+        except Exception:
+            pass
+
     best = None
     try:
         length = pb.length
     except Exception:
-        return None
-    for it in st.result.interactions:
-        if it.kind != kind:
-            continue
-        # stacking lines are drawn between representative atoms, so the drawn
-        # length is not the scored distance; match on the drawn atoms instead
-        d = abs(it.distance - length)
+        return cands[0]
+    for it in cands:
+        # Parallel pi-stacking draws centroid-to-centroid while it.distance is
+        # interplanar separation; compare against centroid distance when present.
+        ref_d = (it.angles or {}).get("centroid")
+        if ref_d is None or ref_d != ref_d:
+            ref_d = it.distance
+        d = abs(ref_d - length)
         if best is None or d < best[0]:
             best = (d, it)
     return best[1] if best else None
@@ -211,22 +262,22 @@ def _describe_pseudobond(st, pb):
             continue
         term(k, "%.0f" % v, "&deg;", k)
 
-    rows.append(_row("atoms", it.label))
+    rows.append(_row("atoms", _esc(str(it.label))))
     if it.moiety_ids:
-        rows.append(_row("moieties", " / ".join(
-            str(m).replace("_", " ") for m in it.moiety_ids if m)))
+        rows.append(_row("moieties", _esc(" / ".join(
+            str(m).replace("_", " ") for m in it.moiety_ids if m))))
     e = it.energy_estimate
     if e:
         rows.append(_row("estimate", "%.1f to %.1f kcal/mol "
                          "<span style='color:#777'>heuristic, not a free "
                          "energy</span>" % (e[0], e[2])))
     for f in it.flags[:2]:
-        rows.append(_row("", "<span style='color:#c88214'>%s</span>" % f))
+        rows.append(_row("", "<span style='color:#c88214'>%s</span>" % _esc(str(f))))
 
     header = "%s <span style='color:%s'>&mdash; %s</span>" % (
-        it.criterion.label, colour,
+        _esc(str(it.criterion.label)), colour,
         {"good": "within limits", "marginal": "off ideal",
-         "edge": "only just inside"}.get(band, band))
+         "edge": "only just inside"}.get(band, _esc(str(band))))
     return ("<div style='font-family:-apple-system,sans-serif;font-size:11px'>"
             "<b>%s</b><table style='font-size:11px'>%s</table></div>"
             % (header, "".join(rows)))
@@ -235,19 +286,32 @@ def _describe_pseudobond(st, pb):
 def _describe_clash(st, pb, kind):
     if st.result is None or st.result.strain is None:
         return None
-    try:
-        length = pb.length
-    except Exception:
-        return None
     pool = (st.result.strain.internal if kind == "internal_clash"
             else st.result.strain.clashes)
-    best = min(pool, key=lambda c: abs(c.distance - length), default=None)
+    best = None
+    try:
+        a1, a2 = pb.atoms
+        i1, i2 = st.atom_index(a1), st.atom_index(a2)
+        if i1 is not None and i2 is not None:
+            pair = (min(i1, i2), max(i1, i2))
+            for c in pool:
+                if (min(c.i, c.j), max(c.i, c.j)) == pair:
+                    best = c
+                    break
+    except Exception:
+        pass
+    if best is None:
+        try:
+            length = pb.length
+        except Exception:
+            return None
+        best = min(pool, key=lambda c: abs(c.distance - length), default=None)
     if best is None:
         return None
     rows = [
         _row("distance", "%.2f &Aring;" % best.distance),
         _row("overlap", "%.2f &Aring;" % best.overlap, "#c83228"),
-        _row("atoms", best.label),
+        _row("atoms", _esc(str(best.label))),
         _row("", "<span style='color:#777'>vdW overlap beyond %.1f &Aring; "
              "counts as a clash</span>" % 0.6),
     ]
@@ -277,13 +341,13 @@ def _describe_bond(st, bond):
         colour = "#c83228" if t.flagged else "#777"
         rows = [
             _row("torsion", "%.0f&deg;" % t.angle, colour),
-            _row("type", t.subtype or t.bond_type),
+            _row("type", _esc(str(t.subtype or t.bond_type))),
         ]
         if t.ortho_substituted:
             rows.append(_row("ortho", "yes &mdash; a twist here is expected"))
         if t.note:
             rows.append(_row("", "<span style='color:%s'>%s</span>"
-                             % (colour, t.note)))
+                             % (colour, _esc(str(t.note)))))
         return ("<div style='font-family:-apple-system,sans-serif;"
                 "font-size:11px'><b>%s</b>"
                 "<table style='font-size:11px'>%s</table></div>"

@@ -40,7 +40,7 @@ class MolSystem:
 
     __slots__ = (
         "xyz", "element", "name", "hyb", "aromatic", "formal_charge",
-        "part", "res_name", "res_seq", "chain_id", "bonds", "bond_aromatic",
+        "part", "res_name", "res_seq", "chain_id", "bonds",
         "_rings", "_ring_aromatic", "_adj", "_adj_start", "_grid", "meta",
     )
 
@@ -201,15 +201,18 @@ class MolSystem:
         mask_a and j from mask_b (the usual ligand-vs-receptor query).
         Self-pairs and duplicates are removed.
         """
+        if self.n_atoms == 0:
+            return _empty_pairs()
+        a_idx = np.arange(self.n_atoms) if mask_a is None else np.flatnonzero(mask_a)
+        if len(a_idx) == 0:
+            return _empty_pairs()
         if self._grid is None or self._grid["cell"] < cutoff:
             self._build_grid(max(4.0, cutoff))
         g = self._grid
         cell, origin, dims = g["cell"], g["origin"], g["dims"]
         flat_sorted, order = g["flat_sorted"], g["order"]
 
-        a_idx = np.arange(self.n_atoms) if mask_a is None else np.flatnonzero(mask_a)
-        if len(a_idx) == 0:
-            return _empty_pairs()
+        a_allowed = None if mask_a is None else np.asarray(mask_a, dtype=bool)
         b_allowed = None if mask_b is None else np.asarray(mask_b, dtype=bool)
 
         cidx = np.floor((self.xyz - origin) / cell).astype(np.int64)
@@ -246,8 +249,12 @@ class MolSystem:
         keep = d <= cutoff
         ii, jj, d = ii[keep], jj[keep], d[keep]
         if mask_b is None:
-            # symmetric query: keep each unordered pair once
-            keep = ii < jj
+            # Keep each unordered pair once: both-in-A pairs appear twice
+            # (i, j) and (j, i), while A-to-non-A pairs appear only once.
+            if a_allowed is None:
+                keep = ii < jj
+            else:
+                keep = (ii < jj) | (~a_allowed[jj])
             ii, jj, d = ii[keep], jj[keep], d[keep]
         return ii, jj, d
 
@@ -324,12 +331,18 @@ class MolSystem:
             nb = remap[self.bonds[bm]]
         else:
             nb = np.zeros((0, 2), dtype=np.int32)
+        meta = {}
+        for k, v in self.meta.items():
+            if isinstance(v, np.ndarray) and v.ndim >= 1 and len(v) == self.n_atoms:
+                meta[k] = v[keep].copy()
+            else:
+                meta[k] = v
         return MolSystem(
             self.xyz[keep], self.element[keep], nb,
             name=self.name[keep], hyb=self.hyb[keep], aromatic=self.aromatic[keep],
             formal_charge=self.formal_charge[keep], part=self.part[keep],
             res_name=self.res_name[keep], res_seq=self.res_seq[keep],
-            chain_id=self.chain_id[keep], meta=dict(self.meta),
+            chain_id=self.chain_id[keep], meta=meta,
         )
 
     def atom_label(self, i: int) -> str:

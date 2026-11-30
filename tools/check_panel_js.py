@@ -245,7 +245,7 @@ def snapshot(hb, mids, title):
         "pose": {"name": "ZINC000123456789.1",
                  "counts": {"hbond": 3, "salt_bridge": 1},
                  "warnings": [], "interactions": [],
-                 "strain": {"clash": 1}, "worst_overlap": 0.62},
+                 "strain": {"clashes": 1}, "worst_overlap": 0.62},
         "torsion_warn_kcal": 3.0,
         "torsions": [
             {"bond": "4,5", "label": "C4 - N5", "kind": "aniline N",
@@ -311,74 +311,82 @@ def main():
         ("no_data", ["hydrophobic"], "UNL1 C4 - hydrophobic carbon",
          (620, 800)),
     ]
+    keep = "--keep" in sys.argv[1:]
     failures = []
     work = tempfile.mkdtemp(prefix="hp-panel-")
-    for name, mids, title, size in cases:
-        page = src.replace("</head>", CATCH, 1).replace("</body>", REPORT, 1)
-        page = page.replace('hp("ready");',
-                            "window.hpSetState(%s);"
-                            % json.dumps(snapshot(hb, mids, title)), 1)
-        r = render(chrome, page, work, name, size)
+    try:
+        for name, mids, title, size in cases:
+            page = src.replace("</head>", CATCH, 1).replace("</body>", REPORT, 1)
+            page = page.replace('hp("ready");',
+                                "window.hpSetState(%s);"
+                                % json.dumps(snapshot(hb, mids, title)), 1)
+            r = render(chrome, page, work, name, size)
 
-        def check(cond, msg):
-            tag = "%s@%dx%d" % (name, size[0], size[1])
-            print(("  OK   " if cond else "  FAIL ") + "%s: %s" % (tag, msg))
-            if not cond:
-                failures.append("%s: %s" % (tag, msg))
+            def check(cond, msg):
+                tag = "%s@%dx%d" % (name, size[0], size[1])
+                print(("  OK   " if cond else "  FAIL ") + "%s: %s" % (tag, msg))
+                if not cond:
+                    failures.append("%s: %s" % (tag, msg))
 
-        check(not r["errors"], "no JavaScript error (%s)"
-              % ("; ".join(r["errors"]) or "none"))
-        check("Ctrl-click" not in r["hit"] and len(r["hit"]) > 80,
-              "the clicked atom rendered rather than the empty state")
-        check(title.split(" - ")[1][:12] in r["hit"],
-              "and it is the atom that was clicked")
-        check("checkbox" in r["toggles"], "the interaction toggles rendered")
-        # Nested scrollers put two bars side by side on the right, which is
-        # what a column capped at 100vh inside a taller page produces.
-        check(r["scrollers"] in ([], ["page"]),
-              "exactly one thing scrolls: %s" % (r["scrollers"] or ["nothing"]))
-        # The controls that only existed as typed commands until now.
-        # reveal is ON by default: ChimeraX will not draw a pseudobond
-        # unless both of its atoms are displayed, and a protein opens as a
-        # cartoon with none of them shown, so without it most interaction
-        # lines were computed, labelled, and never drawn.
-        check(r["controls"] == [["opt-reveal", "checkbox", "true"],
-                                ["opt-autoexplain", "checkbox", "true"],
-                                ["opt-width", "range", "0.075"]],
-              "reveal, autoexplain and line width are on screen and reflect "
-              "the state: %s" % r["controls"])
-        check(r["torsionRows"] == 3,
-              "every flagged torsion has a row (%d)" % r["torsionRows"])
-        check(r["torsionWarn"] == 2,
-              "and the serious ones are marked apart (%d)" % r["torsionWarn"])
-        check(r["torsionOpen"] is True,
-              "the list opens itself when something is serious")
-        check("hp('torsion',{bond:'4,5'})" in r["torsions"],
-              "and each row is clickable through to its bond")
-        check("not measured" in r["torsions"],
-              "a torsion with no QM class says so rather than showing a 0")
-        check(r["sumNci"] and r["sumDisplay"],
-              "both folds summarise what is on while collapsed (%r / %r)"
-              % (r["sumNci"], r["sumDisplay"]))
-        check(r["foldsOpen"] == [False, False],
-              "and both start folded away: %s" % r["foldsOpen"])
-        # The verdict card is the only place that writes "<b>NN%</b>
-        # protonated". The word on its own also appears in entry prose -
-        # "a basic pyridine ... may be protonated" - which is the handbook
-        # doing its job and must not be mistaken for the card.
-        verdict = re.search(r"</b>\s*protonated", r["hit"])
-        # `class="tabs"` is the container; the buttons are `tab` and `tab on`
-        tabs = re.findall(r'class="tab(?: on)?"', r["hit"])
-        if name == "cation":
-            check(bool(verdict),
-                  "a cationic atom says so where it will be read")
-            check(len(tabs) == 2, "and offers both scales: %s" % tabs)
-        if name == "neutral":
-            check(not verdict,
-                  "a neutral atom does not spend a card saying it is neutral")
-            check(not tabs, "and shows no tab bar for a single scale")
+            check(not r["errors"], "no JavaScript error (%s)"
+                  % ("; ".join(r["errors"]) or "none"))
+            check("Ctrl-click" not in r["hit"] and len(r["hit"]) > 80,
+                  "the clicked atom rendered rather than the empty state")
+            check(title.split(" - ")[1][:12] in r["hit"],
+                  "and it is the atom that was clicked")
+            check("checkbox" in r["toggles"], "the interaction toggles rendered")
+            # Nested scrollers put two bars side by side on the right, which is
+            # what a column capped at 100vh inside a taller page produces.
+            check(r["scrollers"] in ([], ["page"]),
+                  "exactly one thing scrolls: %s" % (r["scrollers"] or ["nothing"]))
+            # The controls that only existed as typed commands until now.
+            # reveal is ON by default: ChimeraX will not draw a pseudobond
+            # unless both of its atoms are displayed, and a protein opens as a
+            # cartoon with none of them shown, so without it most interaction
+            # lines were computed, labelled, and never drawn.
+            check(r["controls"] == [["opt-reveal", "checkbox", "true"],
+                                    ["opt-autoexplain", "checkbox", "true"],
+                                    ["opt-width", "range", "0.075"]],
+                  "reveal, autoexplain and line width are on screen and reflect "
+                  "the state: %s" % r["controls"])
+            check(r["torsionRows"] == 3,
+                  "every flagged torsion has a row (%d)" % r["torsionRows"])
+            check(r["torsionWarn"] == 2,
+                  "and the serious ones are marked apart (%d)" % r["torsionWarn"])
+            check(r["torsionOpen"] is True,
+                  "the list opens itself when something is serious")
+            check("hp('torsion',{bond:'4,5'})" in r["torsions"],
+                  "and each row is clickable through to its bond")
+            check("not measured" in r["torsions"],
+                  "a torsion with no QM class says so rather than showing a 0")
+            check(r["sumNci"] and r["sumDisplay"],
+                  "both folds summarise what is on while collapsed (%r / %r)"
+                  % (r["sumNci"], r["sumDisplay"]))
+            check(r["foldsOpen"] == [False, False],
+                  "and both start folded away: %s" % r["foldsOpen"])
+            # The verdict card is the only place that writes "<b>NN%</b>
+            # protonated". The word on its own also appears in entry prose -
+            # "a basic pyridine ... may be protonated" - which is the handbook
+            # doing its job and must not be mistaken for the card.
+            verdict = re.search(r"</b>\s*protonated", r["hit"])
+            # `class="tabs"` is the container; the buttons are `tab` and `tab on`
+            tabs = re.findall(r'class="tab(?: on)?"', r["hit"])
+            if name == "cation":
+                check(bool(verdict),
+                      "a cationic atom says so where it will be read")
+                check(len(tabs) == 2, "and offers both scales: %s" % tabs)
+            if name == "neutral":
+                check(not verdict,
+                      "a neutral atom does not spend a card saying it is neutral")
+                check(not tabs, "and shows no tab bar for a single scale")
 
-    failures += check_learn(chrome, work)
+        failures += check_learn(chrome, work)
+    finally:
+        if keep:
+            print("kept rendered HTML in %s" % work)
+        else:
+            import shutil
+            shutil.rmtree(work, ignore_errors=True)
 
     print()
     if failures:

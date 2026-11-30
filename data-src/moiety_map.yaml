@@ -274,7 +274,6 @@ representative:
   oxazole_n3: oxazole
   thiazole_n3: Thiazole
   furan_o: furan
-  thiophene_s: thiophene
   nitrile_n: Acetonitrile
   water_o: Water
   phenol_oh: Phenol
@@ -292,4 +291,5 @@ interaction_map:
   pi_stack_tshaped: [pi_stacking_aryl_aryl, ch_pi_alkyl_aryl]
   cation_pi: [cation_pi]
   halogen_bond: [xbond_halogen_carbonyl]
+  metal_coordination: [desolvation_buried_unsatisfied_polar]
   hydrophobic: [hydrophobic_burial]

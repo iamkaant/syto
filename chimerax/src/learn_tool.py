@@ -94,7 +94,8 @@ class LearnTool(HtmlToolInstance):
         st = self._hp
 
         current = None
-        if st.ligand_model is not None:
+        if (st.ligand_model is not None
+                and getattr(st.ligand_model, "id", None) is not None):
             key = ls.key_for(st.ligand_model)
             current = {
                 "name": str(st.ligand_model.name).strip(),
@@ -124,10 +125,11 @@ class LearnTool(HtmlToolInstance):
                 rows = []
             for k, p in rows[:25]:
                 s = ls.keys.get(k)
+                alive = s is not None and getattr(s, "id", None) is not None
                 suggestions.append({
                     "key": k,
                     "name": k.split("|", 1)[-1][:34],
-                    "spec": ("#%s" % s.id_string) if s is not None else "",
+                    "spec": ("#%s" % s.id_string) if alive else "",
                     "grade": p["grade"],
                     "uncertainty": round(p["uncertainty"], 4),
                     "yours": ls.learner.grades.label(k),
@@ -187,11 +189,11 @@ class LearnTool(HtmlToolInstance):
         from urllib.parse import parse_qs
         from chimerax.core.commands import run
         path = url.path().lstrip("/")
-        q = parse_qs(url.query())
+        q = parse_qs(url.query(), keep_blank_values=True)
 
         def one(k, default=None):
             v = q.get(k)
-            return v[0] if v else default
+            return v[0] if v is not None and len(v) else default
 
         session = self.session
         try:
@@ -254,11 +256,18 @@ class LearnTool(HtmlToolInstance):
         if not value:
             return
         st = self._hp
-        if st.ligand_model is None:
+        if st.ligand_model is None or getattr(st.ligand_model, "id", None) is None:
             self.session.logger.warning(
                 "hitpick learn: no pose displayed to grade")
             return
+        graded_model = st.ligand_model
         run(self.session, "hitpick learn grade %s" % value)
+        from . import worklist as _wl
+        wl = _wl.current(self.session)
+        if wl is not None:
+            wl.mark_graded(graded_model)
+            self.refresh()
+            return
         if self._auto_advance:
             self._advance()
         else:
@@ -284,7 +293,7 @@ class LearnTool(HtmlToolInstance):
             return
         ls = learn.state(self.session)
         s = ls.keys.get(key)
-        if s is None:
+        if s is None or getattr(s, "id", None) is None:
             return
         tool = vl.find_viewdock(self.session)
         if tool is not None:
@@ -306,7 +315,7 @@ class LearnTool(HtmlToolInstance):
             None, "Save the party's grades and model", "party.json",
             "JSON (*.json)")
         if path:
-            run(self.session, "hitpick learn save %s" % path)
+            run(self.session, 'hitpick learn save "%s"' % path.replace('"', '\\"'))
 
     def _load_dialog(self):
         from Qt.QtWidgets import QFileDialog
@@ -314,7 +323,7 @@ class LearnTool(HtmlToolInstance):
         path, _ = QFileDialog.getOpenFileName(
             None, "Load grades and model", "", "JSON (*.json)")
         if path:
-            run(self.session, "hitpick learn load %s" % path)
+            run(self.session, 'hitpick learn load "%s"' % path.replace('"', '\\"'))
             self.refresh()
 
     # ----------------------------------------------------------- cleanup

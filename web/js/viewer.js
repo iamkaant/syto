@@ -16,22 +16,23 @@
   "use strict";
 
   // One colour per interaction type, matching the ChimeraX bundle's
-  // pseudobond colours so a pose looks the same in both.
+  // pseudobond colours (chimerax/src/render.py TYPE_COLORS) so a pose
+  // looks the same in both.
   var COLORS = {
-    hbond: 0x4b9fff,
-    hbond_charged: 0x7ad1ff,
-    hbond_weak: 0x6a7f99,
-    salt_bridge: 0xff7ac2,
-    pi_stack_parallel: 0xb98cff,
-    pi_stack_tshaped: 0xb98cff,
-    cation_pi: 0xffc24b,
-    halogen_bond: 0x4bd4a8,
-    hydrophobic: 0x8b93a3,
-    metal_coordination: 0x78c85a
+    hbond: 0x3c96ff,
+    hbond_charged: 0x286ee6,
+    weak_hbond: 0x8ca0b4,
+    salt_bridge: 0xeb6e3c,
+    pi_stack_parallel: 0x9b5ae6,
+    pi_stack_tshaped: 0xb978f0,
+    cation_pi: 0xe6af28,
+    halogen_bond: 0x28baa5,
+    hydrophobic: 0x969682,
+    metal_coordination: 0x6ec35a
   };
   var CLASH = 0xe64646;
   var SEVERE = 0xff2020;
-  var TORSION = 0xffb020;  // the picked torsion, a colour nothing else uses
+  var TORSION = 0x78b4ff;  // matches ChimeraX TORSION_COLOR
   var STRANDED = 0xff3dbb; // buried polar atom with no H-bond partner
   // The canvas is white. A light colour that reads well as a 3 pixel
   // line is almost invisible as text on it, so text gets a darker shade
@@ -62,10 +63,14 @@
     this.textSize = TEXT_SIZE;  // the label beside each line
     this.plugin = null;
     this.receptor = null;     // the state cell
+    this.receptorData = null; // root rawData cell for receptor cleanup
+    this.posesData = null;    // root rawData cell for trajectory cleanup
     this.trajectory = null;
     this.pose = null;
     this.poseModel = null;    // the parent of this.pose; deleting it
                               // takes the structure with it
+    this.site = null;
+    this.siteLoci = null;
     this.measurements = [];
     this.torsion = null;      // the highlighted torsion, if any
     this.stranded = [];       // highlights on unpaired buried polar atoms
@@ -99,9 +104,25 @@
 
   // --------------------------------------------------------- structures
 
-  Viewer.prototype.loadReceptor = async function (text, format) {
+  Viewer.prototype.loadReceptor = function (text, format) {
+    var self = this;
+    return this._serial(function () { return self._loadReceptor(text, format); });
+  };
+
+  Viewer.prototype._loadReceptor = async function (text, format) {
     var p = this.plugin;
+    await this._clearLines();
+    await this._clearStranded();
+    await this._clearSite();
+    this.siteLoci = null;
+    if (this.receptorData) {
+      var old = this.receptorData;
+      this.receptorData = null;
+      this.receptor = null;
+      try { await p.build().delete(old).commit(); } catch (e) { /* gone */ }
+    }
     var data = await p.builders.data.rawData({data: text, label: "receptor"});
+    this.receptorData = data;
     var traj = await p.builders.structure.parseTrajectory(data, format || "pdb");
     var model = await p.builders.structure.createModel(traj);
     var struct = await p.builders.structure.createStructure(model);
@@ -152,12 +173,30 @@
     return out.join("\n");
   }
 
-  Viewer.prototype.loadPoses = async function (text, format) {
+  Viewer.prototype.loadPoses = function (text, format) {
+    var self = this;
+    return this._serial(function () { return self._loadPoses(text, format); });
+  };
+
+  Viewer.prototype._loadPoses = async function (text, format) {
     if ((format || "mol2") === "mol2") text = normalizeMol2(text);
     var p = this.plugin;
+    await this._clearLines();
+    await this._clearTorsion();
+    await this._clearStranded();
+    if (this.posesData) {
+      var old = this.posesData;
+      this.posesData = null;
+      this.trajectory = null;
+      this.poseModel = null;
+      this.pose = null;
+      try { await p.build().delete(old).commit(); } catch (e) { /* gone */ }
+    }
     var data = await p.builders.data.rawData({data: text, label: "poses"});
+    this.posesData = data;
     this.trajectory = await p.builders.structure.parseTrajectory(
       data, format || "mol2");
+    this._index = null;
     return this.trajectory.data.frameCount;
   };
 
@@ -263,7 +302,7 @@
     this._index = map;
   };
 
-  Viewer.prototype.atomAt = function (xyz) {
+  Viewer.prototype.atomAt = function (xyz, targetStructure) {
     if (!this._index) this._buildIndex();
     var x = xyz[0], y = xyz[1], z = xyz[2];
     var bx = Math.round(x * BUCKET), by = Math.round(y * BUCKET),
@@ -276,6 +315,7 @@
           if (!bin) continue;
           for (var n = 0; n < bin.length; n++) {
             var a = bin[n];
+            if (targetStructure && a.structure !== targetStructure) continue;
             var dx = a.x - x, dy = a.y - y, dz = a.z - z;
             var d = dx * dx + dy * dy + dz * dz;
             if (d <= bestD) { bestD = d; best = a; }
@@ -302,28 +342,43 @@
                    [{unit: hit.unit, indices: [hit.offset]}]);
   }
 
-  // A loci over several atoms. Mol* measures between the centres of the
-  // two loci it is given, so a whole ring in one loci is a line drawn to
-  // that ring's centroid - which is where the core measured from. Drawn
-  // from one ring atom instead, a good stack looks like a bad one.
-  Viewer.prototype.lociOver = function (coords) {
+  function uniqueSorted(arr) {
+    arr.sort(function (a, b) { return a - b; });
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      if (i === 0 || arr[i] !== arr[i - 1]) out.push(arr[i]);
+    }
+    return out;
+  }
+
+  // Group coordinates into one StructureElement.Loci per Mol* Structure,
+  // never mixing units from receptor and pose in the same Loci.
+  Viewer.prototype.locisOver = function (coords, targetStructure) {
     var SE = global.molstar.lib.structure.StructureElement;
-    var byUnit = new Map();
-    var structure = null;
+    var byStruct = new Map();
     for (var i = 0; i < coords.length; i++) {
-      var hit = this.atomAt(coords[i]);
+      var hit = this.atomAt(coords[i], targetStructure);
       if (!hit) continue;
-      structure = hit.structure;
+      if (!byStruct.has(hit.structure)) byStruct.set(hit.structure, new Map());
+      var byUnit = byStruct.get(hit.structure);
       if (!byUnit.has(hit.unit)) byUnit.set(hit.unit, []);
       byUnit.get(hit.unit).push(hit.offset);
     }
-    if (!structure) return null;
-    var elements = [];
-    byUnit.forEach(function (offsets, unit) {
-      offsets.sort(function (a, b) { return a - b; });
-      elements.push({unit: unit, indices: offsets});
+    var out = [];
+    byStruct.forEach(function (byUnit, structure) {
+      var elements = [];
+      byUnit.forEach(function (offsets, unit) {
+        elements.push({unit: unit, indices: uniqueSorted(offsets)});
+      });
+      if (elements.length) out.push(SE.Loci(structure, elements));
     });
-    return SE.Loci(structure, elements);
+    return out;
+  };
+
+  // A loci over several atoms belonging to one structure (e.g. a ring).
+  Viewer.prototype.lociOver = function (coords, targetStructure) {
+    var locis = this.locisOver(coords, targetStructure);
+    return locis.length ? locis[0] : null;
   };
 
   // The cartoon is context. It is also most of what you see when the
@@ -333,19 +388,27 @@
     this.ribbon = !!on;
     var found = false;
     try {
-      this.plugin.state.data.cells.forEach(function (cell) {
-        var o = cell.obj;
-        if (!o || !o.label) return;
-        if (o.label !== "Cartoon") return;
-        found = true;
-      });
-      // Visibility is a state flag, not a parameter: toggling it does not
-      // rebuild the representation.
-      var refs = [];
-      this.plugin.state.data.cells.forEach(function (cell, ref) {
-        if (cell.obj && cell.obj.label === "Cartoon") refs.push(ref);
-      });
       var p = this.plugin;
+      var tree = p.state.data.tree;
+      var recRef = this.receptor ? this.receptor.ref : null;
+      var underReceptor = function (ref) {
+        if (!recRef) return true;
+        var cur = ref;
+        while (cur) {
+          if (cur === recRef) return true;
+          var t = tree.transforms.get(cur);
+          if (!t || t.parent === cur) break;
+          cur = t.parent;
+        }
+        return false;
+      };
+      var refs = [];
+      p.state.data.cells.forEach(function (cell, ref) {
+        if (cell.obj && cell.obj.label === "Cartoon" && underReceptor(ref)) {
+          refs.push(ref);
+        }
+      });
+      found = refs.length > 0;
       refs.forEach(function (ref) {
         p.state.data.updateCellState(ref, {isHidden: !on});
       });
@@ -380,15 +443,25 @@
     return false;
   }
 
-  Viewer.prototype.clearSite = async function () {
+  Viewer.prototype.clearSite = function () {
+    var self = this;
+    return this._serial(function () { return self._clearSite(); });
+  };
+
+  Viewer.prototype._clearSite = async function () {
     if (!this.site) return;
     try { await this.plugin.build().delete(this.site).commit(); }
     catch (e) { /* already gone */ }
     this.site = null;
   };
 
-  Viewer.prototype.showSite = async function (coords) {
-    await this.clearSite();
+  Viewer.prototype.showSite = function (coords) {
+    var self = this;
+    return this._serial(function () { return self._showSite(coords); });
+  };
+
+  Viewer.prototype._showSite = async function (coords) {
+    await this._clearSite();
     if (!coords || !coords.length || !this.receptor) return 0;
     if (!this._index) this._buildIndex();
 
@@ -396,8 +469,8 @@
     var byUnit = new Map();
     var found = 0;
     for (var i = 0; i < coords.length; i++) {
-      var hit = this.atomAt(coords[i]);
-      if (!hit || hit.structure !== this.receptor.data) continue;
+      var hit = this.atomAt(coords[i], this.receptor.data);
+      if (!hit) continue;
       if (!byUnit.has(hit.unit)) byUnit.set(hit.unit, []);
       byUnit.get(hit.unit).push(hit.offset);
       found++;
@@ -474,10 +547,6 @@
     this.siteBuilds = (this.siteBuilds || 0) + 1;
     this.siteCount = found;
     this.site = update.selector ? update.selector.ref : null;
-    if (!this.site) {
-      // find it back by label so a later clear still works
-      this.site = null;
-    }
     return found;
   };
 
@@ -485,13 +554,16 @@
   // what you are looking at. A row in a list that cannot take you to the
   // thing it describes is a row in a list.
   Viewer.prototype.focusAtoms = function (coords) {
-    var loci = this.lociOver(coords || []);
-    if (!loci) return 0;
+    var locis = this.locisOver(coords || []);
+    if (!locis.length) return 0;
     try {
-      this.plugin.managers.camera.focusLoci(loci, {durationMs: 250});
-      // and say which one, for as long as the mouse stays away
-      this.plugin.managers.interactivity.lociHighlights.highlightOnly(
-        {loci: loci});
+      this.plugin.managers.camera.focusLoci(locis, {durationMs: 250});
+      // Highlight each structure's loci cleanly without mixing structures.
+      var hl = this.plugin.managers.interactivity.lociHighlights;
+      hl.clearHighlights();
+      for (var i = 0; i < locis.length; i++) {
+        hl.highlight({loci: locis[i]});
+      }
     } catch (e) { /* no camera yet */ }
     return (coords || []).length;
   };
@@ -516,7 +588,12 @@
   // A fat sphere in a colour nothing else uses, on the atom itself: there
   // is no second atom to draw a line to, which is the whole point.
 
-  Viewer.prototype.clearStranded = async function () {
+  Viewer.prototype.clearStranded = function () {
+    var self = this;
+    return this._serial(function () { return self._clearStranded(); });
+  };
+
+  Viewer.prototype._clearStranded = async function () {
     var refs = this.stranded || [];
     this.stranded = [];
     for (var i = 0; i < refs.length; i++) {
@@ -525,8 +602,13 @@
     }
   };
 
-  Viewer.prototype.showStranded = async function (items) {
-    await this.clearStranded();
+  Viewer.prototype.showStranded = function (items) {
+    var self = this;
+    return this._serial(function () { return self._showStranded(items); });
+  };
+
+  Viewer.prototype._showStranded = async function (items) {
+    await this._clearStranded();
     if (!items || !items.length) return 0;
     if (!this._index) this._buildIndex();
     var SE = global.molstar.lib.structure.StructureElement;
@@ -539,8 +621,8 @@
       if (!cell || !cell.data) continue;
       var byUnit = new Map();
       items.forEach(function (it) {
-        var hit = self.atomAt(it.xyz);
-        if (!hit || hit.structure !== cell.data) return;
+        var hit = self.atomAt(it.xyz, cell.data);
+        if (!hit) return;
         if (!byUnit.has(hit.unit)) byUnit.set(hit.unit, []);
         byUnit.get(hit.unit).push(hit.offset);
         found++;
@@ -548,8 +630,7 @@
       if (!byUnit.size) continue;
       var elements = [];
       byUnit.forEach(function (offsets, unit) {
-        offsets.sort(function (a, b) { return a - b; });
-        elements.push({unit: unit, indices: offsets});
+        elements.push({unit: unit, indices: uniqueSorted(offsets)});
       });
       var sel = this.plugin.build().to(cell)
         .apply(ST.Model.StructureSelectionFromBundle,
@@ -575,7 +656,12 @@
   // through to the geometry is just a table - the whole point is to see
   // which part of the molecule is paying.
 
-  Viewer.prototype.clearTorsion = async function () {
+  Viewer.prototype.clearTorsion = function () {
+    var self = this;
+    return this._serial(function () { return self._clearTorsion(); });
+  };
+
+  Viewer.prototype._clearTorsion = async function () {
     if (!this.torsion) return;
     try { await this.plugin.build().delete(this.torsion).commit(); }
     catch (e) { /* already gone with the pose */ }
@@ -586,8 +672,13 @@
   // ligand atoms (the core measures torsions ligand-only), so they belong
   // to the pose structure; anything that does not match it is skipped
   // rather than guessed at.
-  Viewer.prototype.showTorsion = async function (coords, focus) {
-    await this.clearTorsion();
+  Viewer.prototype.showTorsion = function (coords, focus) {
+    var self = this;
+    return this._serial(function () { return self._showTorsion(coords, focus); });
+  };
+
+  Viewer.prototype._showTorsion = async function (coords, focus) {
+    await this._clearTorsion();
     if (!coords || !coords.length || !this.pose) return 0;
     if (!this._index) this._buildIndex();
 
@@ -595,8 +686,8 @@
     var byUnit = new Map();
     var found = 0;
     for (var i = 0; i < coords.length; i++) {
-      var hit = this.atomAt(coords[i]);
-      if (!hit || hit.structure !== this.pose.data) continue;
+      var hit = this.atomAt(coords[i], this.pose.data);
+      if (!hit) continue;
       if (!byUnit.has(hit.unit)) byUnit.set(hit.unit, []);
       byUnit.get(hit.unit).push(hit.offset);
       found++;
@@ -605,24 +696,25 @@
 
     var elements = [];
     byUnit.forEach(function (offsets, unit) {
-      offsets.sort(function (a, b) { return a - b; });
-      elements.push({unit: unit, indices: offsets});
+      elements.push({unit: unit, indices: uniqueSorted(offsets)});
     });
     var loci = SE.Loci(this.pose.data, elements);
 
     var ST = global.molstar.lib.plugin.StateTransforms;
-    var update = this.plugin.build().to(this.pose)
+    // Keep the selection node ref (not the representation leaf) so deleting
+    // it removes both the selection and its representation without orphans.
+    var sel = this.plugin.build().to(this.pose)
       .apply(ST.Model.StructureSelectionFromBundle,
-             {bundle: SE.Bundle.fromLoci(loci), label: "torsion"})
-      .apply(ST.Representation.StructureRepresentation3D, {
+             {bundle: SE.Bundle.fromLoci(loci), label: "torsion"});
+    sel.apply(ST.Representation.StructureRepresentation3D, {
         type: {name: "ball-and-stick",
                params: {sizeFactor: 0.45, aromaticBonds: false,
                         sizeAspectRatio: 0.6}},
         colorTheme: {name: "uniform", params: {value: TORSION}},
         sizeTheme: {name: "physical", params: {}}
       }, {tags: ["hp-torsion"]});
-    await update.commit();
-    this.torsion = update.selector ? update.selector.ref : null;
+    await sel.commit();
+    this.torsion = sel.selector ? sel.selector.ref : null;
     if (focus) {
       try { this.plugin.managers.camera.focusLoci(loci, {durationMs: 250}); }
       catch (e) { /* no camera yet */ }
@@ -639,7 +731,12 @@
   // nothing - every pose would have left its predecessor's lines on
   // screen. The manager keeps all of them under one group node, and that
   // node is a handle.
-  Viewer.prototype.clearLines = async function () {
+  Viewer.prototype.clearLines = function () {
+    var self = this;
+    return this._serial(function () { return self._clearLines(); });
+  };
+
+  Viewer.prototype._clearLines = async function () {
     var p = this.plugin;
     this.measurements = [];
     this.nDrawn = 0;
@@ -651,9 +748,14 @@
     }
   };
 
-  Viewer.prototype.drawScene = async function (scene, opts) {
+  Viewer.prototype.drawScene = function (scene, opts) {
+    var self = this;
+    return this._serial(function () { return self._drawScene(scene, opts); });
+  };
+
+  Viewer.prototype._drawScene = async function (scene, opts) {
     opts = opts || {};
-    await this.clearLines();
+    await this._clearLines();
     if (!scene) return 0;
     if (!this._index) this._buildIndex();
 

@@ -242,7 +242,7 @@ class Committee:
         return [self.rng.integers(0, n, size=n) for _ in range(self.size)]
 
     def fit(self, X, Y, epochs=100, batch_size=32, val_fraction=0.1,
-            patience=20, verbose=False):
+            patience=20, verbose=False, cancel_check=None):
         """Train every member, keeping each one's best validation weights."""
         X = np.asarray(X, dtype=np.float64)
         Y = np.asarray(Y, dtype=np.float64)
@@ -252,19 +252,37 @@ class Committee:
 
         use_val = n >= 20 and val_fraction > 0
         self.history = []
-        for m, idx in zip(self.members, self._splits(n)):
-            xi, yi = X[idx], Y[idx]
-            if use_val:
-                cut = max(1, int(len(xi) * val_fraction))
-                perm = self.rng.permutation(len(xi))
-                vi, ti = perm[:cut], perm[cut:]
-                xv, yv, xt, yt = xi[vi], yi[vi], xi[ti], yi[ti]
+        disjoint_splits = self._splits(n) if self.data_split == "disjoint" else None
+        for k, m in enumerate(self.members):
+            if cancel_check is not None:
+                cancel_check()
+            if self.data_split == "disjoint":
+                idx = disjoint_splits[k]
+                xi, yi = X[idx], Y[idx]
+                if use_val:
+                    cut = max(1, int(len(xi) * val_fraction))
+                    perm = self.rng.permutation(len(xi))
+                    vi, ti = perm[:cut], perm[cut:]
+                    xv, yv, xt, yt = xi[vi], yi[vi], xi[ti], yi[ti]
+                else:
+                    xt, yt, xv, yv = xi, yi, None, None
+            elif use_val:
+                # Hold out validation indices BEFORE bootstrap resampling so
+                # duplicates from the bootstrap never leak into validation.
+                cut = max(1, int(n * val_fraction))
+                perm = self.rng.permutation(n)
+                vi, pool = perm[:cut], perm[cut:]
+                boot = pool[self.rng.integers(0, len(pool), size=len(pool))]
+                xt, yt, xv, yv = X[boot], Y[boot], X[vi], Y[vi]
             else:
-                xt, yt, xv, yv = xi, yi, None, None
+                idx = self.rng.integers(0, n, size=n)
+                xt, yt, xv, yv = X[idx], Y[idx], None, None
 
             best, best_state, waited = np.inf, None, 0
             curve = []
             for ep in range(epochs):
+                if cancel_check is not None:
+                    cancel_check()
                 tr = m.train_epoch(xt, yt, batch_size)
                 if xv is None:
                     curve.append((tr, None))

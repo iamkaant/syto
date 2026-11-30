@@ -171,6 +171,19 @@ def from_structures(structures, ligand_structures=(), ligand_residues=None):
                 continue
             bond_list.append((base + int(p), base + int(q)))
 
+    lig_dock = {}
+    for s in (ligand_structures or ()):
+        vd = getattr(s, "viewdock_data", None)
+        if isinstance(vd, dict):
+            for k, v in vd.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    lig_dock[str(k)] = float(v)
+                elif isinstance(v, str):
+                    try:
+                        lig_dock[str(k)] = float(v)
+                    except ValueError:
+                        pass
+
     ms = MolSystem(
         np.asarray(xyz, dtype=np.float64),
         np.asarray(element, dtype="<U2"),
@@ -187,15 +200,18 @@ def from_structures(structures, ligand_structures=(), ligand_residues=None):
               # Pass ChimeraX's per-atom radii through, so clash detection
               # here agrees with the Clashes tool rather than quietly using
               # a different radius table.
-              "vdw_radii": np.asarray(radii, dtype=np.float64)},
+              "vdw_radii": np.asarray(radii, dtype=np.float64),
+              "ligand_meta": {"dock": lig_dock} if lig_dock else {}},
     )
 
-    # ChimeraX's own ring perception is authoritative; trust it over ours.
-    _apply_chimerax_rings(ms, structures, offset)
-
+    # Repair missing receptor disulfide bonds BEFORE applying ChimeraX rings,
+    # otherwise repair_disulfides's ms._rings = None wipes ChimeraX's rings.
     repaired = repair_disulfides(ms)
     if repaired:
         ms.meta["repaired_disulfides"] = repaired
+
+    # ChimeraX's own ring perception is authoritative; trust it over ours.
+    _apply_chimerax_rings(ms, structures, offset)
 
     ms.meta["has_hydrogens"] = bool((ms.element == "H").any())
     mark_conjugated(ms, set_hyb=True,
@@ -234,6 +250,8 @@ def repair_disulfides(ms):
     for a, b, d in zip(ii, jj, dd):
         a, b = int(a), int(b)
         if a >= b or (a, b) in existing:
+            continue
+        if ms.part[a] != ms.part[b]:
             continue
         if ms.residue_key(a) == ms.residue_key(b):
             continue

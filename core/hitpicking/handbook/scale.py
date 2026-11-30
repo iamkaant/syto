@@ -171,7 +171,8 @@ def _element_hint(label):
     for el, labels in ELEMENT_OF.items():
         if label in labels:
             return el
-    if " O" in label or "C=O" in label or "P=O" in label or "S=O" in label:
+    if (label == "N-oxide" or " O" in label or "C=O" in label
+            or "P=O" in label or "S=O" in label):
         return "O"
     if " S" in label or "C=S" in label:
         return "S"

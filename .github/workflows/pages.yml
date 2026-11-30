@@ -22,6 +22,7 @@ on:
       - "ui/**"
       - "chimerax/src/ui/panel.html"
       - "data-src/**"
+      - "tools/build_data.py"
       - "tools/fetch_web_deps.py"
       - "tools/build_web_core.py"
       - ".github/workflows/pages.yml"

@@ -59,6 +59,10 @@ def mark_conjugated(ms, set_hyb: bool = True, own_multiple_bond=None):
         if ms.aromatic[i]:
             conj[i] = True          # aromatic heteroatoms are conjugated
             continue
+        if int(ms.formal_charge[i]) > 0 or len(ms.neighbors(i)) >= 4:
+            # Protonated or quaternary centres (e.g. anilinium Ar-NH3+,
+            # Ar-N+(Me)3) carry no lone pair to delocalise and stay sp3.
+            continue
         if omb[i]:
             continue                # genuinely multiply bonded; nothing to infer
         if assume_own and ms.hyb[i] in (HYB_SP, HYB_SP2):

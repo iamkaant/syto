@@ -137,8 +137,13 @@ def hook(session, tool=None):
     tool = tool or find_viewdock(session)
     if tool is None:
         return False
-    if session in _HOOKS:
-        return True
+    prev = _HOOKS.get(session)
+    if prev is not None:
+        prev_tool, _cb = prev
+        if prev_tool is tool and not getattr(prev_tool, "deleted", False):
+            return True
+        # Previous ViewDock was closed/replaced; drop stale hook and re-link.
+        unhook(session, strip_data=False)
     table = getattr(tool, "struct_table", None)
     sig = getattr(table, "selection_changed", None)
     if sig is None:
@@ -183,7 +188,18 @@ def unhook(session, strip_data=True):
 
 
 def is_hooked(session):
-    return session in _HOOKS
+    rec = _HOOKS.get(session)
+    if rec is None:
+        return False
+    tool, _cb = rec
+    if getattr(tool, "deleted", False):
+        _HOOKS.pop(session, None)
+        return False
+    current = find_viewdock(session)
+    if current is not None and current is not tool:
+        _HOOKS.pop(session, None)
+        return False
+    return True
 
 
 def _on_pose_changed(session, selected):

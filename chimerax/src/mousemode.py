@@ -46,6 +46,11 @@ class HandbookMouseMode(MouseMode):
             pb = getattr(pick, "pseudobond", None)
             if pb is not None:
                 self._explain_pseudobond(st, pb)
+                return
+            bond = getattr(pick, "bond", None)
+            if bond is not None:
+                from .cmd import _explain_bond
+                _explain_bond(session, st, bond)
             return
 
         idx = st.atom_index(atom)
@@ -56,6 +61,8 @@ class HandbookMouseMode(MouseMode):
 
         hit = st.handbook.for_atom(st.molsys, idx)
         st.last_hit = hit
+        st.last_torsion = None
+        render.clear_torsion(session, st.all_atoms)
         from .cmd import _log_hit
         _log_hit(session, hit)
         if hit.highlight:
@@ -64,29 +71,18 @@ class HandbookMouseMode(MouseMode):
 
     def _explain_pseudobond(self, st, pb):
         session = self.session
-        result = st.result
-        if result is None:
+        from . import hover, render
+        it = hover._find_interaction(st, pb)
+        if it is None:
             return
-        kind = getattr(pb, "hitpick_kind", None)
-        if kind is None:
-            return
-        # find the interaction this line was drawn for
-        best = None
-        for it in result.interactions:
-            if it.kind != kind:
-                continue
-            try:
-                d = abs(it.distance - pb.length)
-            except Exception:
-                continue
-            if best is None or d < best[0]:
-                best = (d, it)
-        if best is None:
-            return
-        hit = st.handbook.for_interaction(best[1])
+        hit = st.handbook.for_interaction(it)
         st.last_hit = hit
+        st.last_torsion = None
+        render.clear_torsion(session, st.all_atoms)
         from .cmd import _log_hit
         _log_hit(session, hit)
+        if hit.highlight:
+            render.highlight(session, hit.highlight, st.all_atoms)
         st.notify()
 
 

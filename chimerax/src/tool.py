@@ -98,12 +98,12 @@ class HandbookTool(HtmlToolInstance):
             snap["torsions"] = self._torsion_list(st)
             from hitpicking.strain.torsions import QM_WARN_KCAL
             snap["torsion_warn_kcal"] = QM_WARN_KCAL
-        if st.last_hit is not None:
-            snap["hit"] = st.last_hit.to_dict()
             snap["torsion"] = self._torsion_profile(st)
             # Whether the profile is the one the user asked for or just
             # the worst one: the panel opens the section for a pick.
             snap["torsion_picked"] = st.last_torsion is not None
+        if st.last_hit is not None:
+            snap["hit"] = st.last_hit.to_dict()
             if hb is not None and st.options.show_scale:
                 # Both scales, because they answer different questions and
                 # the answers do not follow from each other: pKBHX says how
@@ -127,7 +127,7 @@ class HandbookTool(HtmlToolInstance):
                     try:
                         sc = hb.scale(
                             q, st.last_hit.moiety_ids,
-                            same_element_only=not st.options.show_angles)
+                            same_element_only=False)
                     except Exception:
                         sc = None
                     if sc:
@@ -166,11 +166,11 @@ class HandbookTool(HtmlToolInstance):
                         st.options.enabled_nci.discard(kind)
                     self._reanalyse()
             elif path == "lengths":
-                st.options.show_lengths = one("on") == "1"
-                self._reanalyse()
+                from .cmd import hitpick_lengths
+                hitpick_lengths(session, one("on") == "1")
             elif path == "angles":
-                st.options.show_angles = one("on") == "1"
-                self._reanalyse()
+                from .cmd import hitpick_angles
+                hitpick_angles(session, one("on") == "1")
             elif path == "clashes":
                 from .cmd import hitpick_clashes
                 hitpick_clashes(session, one("on") == "1")
@@ -222,6 +222,8 @@ class HandbookTool(HtmlToolInstance):
                 if i is not None and st.molsys is not None and st.handbook:
                     hit = st.handbook.for_atom(st.molsys, int(i))
                     st.last_hit = hit
+                    st.last_torsion = None
+                    render.clear_torsion(session, st.all_atoms)
                     render.highlight(session, hit.highlight, st.all_atoms)
                     st.notify()
             elif path == "command":
@@ -231,6 +233,7 @@ class HandbookTool(HtmlToolInstance):
                     run(session, c)
         except Exception as e:
             session.logger.warning("hitpick panel: %s" % e)
+            self._on_state_changed(st)
 
     def _pick_torsion(self, bond):
         """Select one torsion from the panel's list.
@@ -252,6 +255,7 @@ class HandbookTool(HtmlToolInstance):
                 continue
             st.last_torsion = t
             render.show_torsion(self.session, t, st.all_atoms)
+            st._suppress_selection = True
             try:
                 from chimerax.atomic import Atoms
                 self.session.selection.clear()
@@ -259,6 +263,8 @@ class HandbookTool(HtmlToolInstance):
                        if 0 <= i < len(st.all_atoms)]).selected = True
             except Exception:
                 pass
+            finally:
+                st._suppress_selection = False
             st.notify()
             return
 
@@ -313,6 +319,7 @@ class HandbookTool(HtmlToolInstance):
             chosen = None
         if chosen is None:
             flagged = [t for t in ts if t.flagged]
+            flagged.sort(key=lambda t: (t.energy is None, -(t.energy or 0.0)))
             chosen = flagged[0] if flagged else None
         if chosen is None:
             return None
@@ -335,7 +342,8 @@ class HandbookTool(HtmlToolInstance):
 
     def _reanalyse(self):
         st = self._state
-        if st.result is None:
+        if st.result is None or (st.ligand_model is not None
+                                 and getattr(st.ligand_model, "id", None) is None):
             self._on_state_changed(st)
             return
         from .cmd import hitpick_analyze

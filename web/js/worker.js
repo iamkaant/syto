@@ -15,27 +15,44 @@ import { loadPyodide } from "../vendor/pyodide/pyodide.mjs";
 
 let pyodide = null;
 let engine = null;
+let bootPromise = null;
 
 const VENDOR = "../vendor";
 
-async function boot() {
-  if (pyodide) return pyodide;
-  pyodide = await loadPyodide({ indexURL: VENDOR + "/pyodide/" });
+function boot() {
+  if (bootPromise) return bootPromise;
+  bootPromise = (async () => {
+    try {
+      const py = await loadPyodide({ indexURL: VENDOR + "/pyodide/" });
 
-  // numpy from the vendored wheel, not from the network
-  await pyodide.loadPackage(new URL(
-    VENDOR + "/pyodide/numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
-    import.meta.url).href);
+      // numpy from the vendored wheel, not from the network
+      await py.loadPackage(new URL(
+        VENDOR + "/pyodide/numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+        import.meta.url).href);
 
-  const zipUrl = new URL(VENDOR + "/hitpicking.zip", import.meta.url);
-  const zip = await (await fetch(zipUrl)).arrayBuffer();
-  pyodide.unpackArchive(zip, "zip", { extractDir: "/lib" });
-  pyodide.runPython("import sys; sys.path.insert(0, '/lib')");
+      const zipUrl = new URL(VENDOR + "/hitpicking.zip", import.meta.url);
+      const zipRes = await fetch(zipUrl);
+      if (!zipRes.ok) throw new Error("failed to fetch hitpicking.zip: HTTP " + zipRes.status);
+      const zip = await zipRes.arrayBuffer();
+      py.unpackArchive(zip, "zip", { extractDir: "/lib" });
+      py.runPython("import sys; sys.path.insert(0, '/lib')");
 
-  const src = await (await fetch(new URL("engine.py", import.meta.url))).text();
-  pyodide.FS.writeFile("/lib/hp_engine.py", src);
-  engine = pyodide.pyimport("hp_engine");
-  return pyodide;
+      const engRes = await fetch(new URL("engine.py", import.meta.url));
+      if (!engRes.ok) throw new Error("failed to fetch engine.py: HTTP " + engRes.status);
+      const src = await engRes.text();
+      py.FS.writeFile("/lib/hp_engine.py", src);
+      const eng = py.pyimport("hp_engine");
+      pyodide = py;
+      engine = eng;
+      return py;
+    } catch (err) {
+      pyodide = null;
+      engine = null;
+      bootPromise = null;
+      throw err;
+    }
+  })();
+  return bootPromise;
 }
 
 function toJs(value) {
@@ -75,11 +92,17 @@ const METHODS = {
     return toJs(engine.load_poses(a.name, a.text, a.limit || null));
   },
   async analyse(a) {
-    return toJs(engine.analyse(a.index || 0,
-                               a.enabled ? pyodide.toPy(a.enabled) : null,
-                               a.strain !== false,
-                               a.strandedDonors !== false,
-                               a.strandedAcceptors === true));
+    const en = (a.enabled !== undefined && a.enabled !== null)
+      ? pyodide.toPy(a.enabled) : null;
+    try {
+      return toJs(engine.analyse(a.index || 0,
+                                 en,
+                                 a.strain !== false,
+                                 a.strandedDonors !== false,
+                                 a.strandedAcceptors === true));
+    } finally {
+      if (en && typeof en.destroy === "function") en.destroy();
+    }
   },
   async explain(a) { return toJs(engine.explain(a.index || 0, a.atom)); },
   async scene() { return toJs(engine.scene()); },
@@ -108,7 +131,12 @@ const METHODS = {
     return toJs(engine.torsion_profile(a.bond || null));
   },
   async atomsXyz(a) {
-    return toJs(engine.atoms_xyz(pyodide.toPy(a.atoms || [])));
+    const atoms = pyodide.toPy(a.atoms || []);
+    try {
+      return toJs(engine.atoms_xyz(atoms));
+    } finally {
+      if (atoms && typeof atoms.destroy === "function") atoms.destroy();
+    }
   },
   async torsionAt(a) {
     return toJs(engine.torsion_at(a.a[0], a.a[1], a.a[2],

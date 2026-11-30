@@ -27,7 +27,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="${1:-/Applications/ChimeraX-1.12.app}"
 CX="$APP/Contents/bin/ChimeraX"
-PY="$APP/Contents/bin/python3.11"
+PY="$(ls "$APP/Contents/bin"/python3.* 2>/dev/null | grep -E 'python3\.[0-9]+$' | head -n1 || true)"
+PY="${PY:-$APP/Contents/bin/python3}"
 TOML="$ROOT/chimerax/pyproject.toml"
 
 if [ ! -x "$CX" ]; then
@@ -56,15 +57,28 @@ restore_version() {
 trap restore_version EXIT
 
 cp "$TOML" "$TOML.orig"
-sed -i '' -E "s/^version = \".*\"/version = \"$DEV_VERSION\"/" "$TOML"
+"$PYBIN" -c '
+import re, sys
+p, v = sys.argv[1], sys.argv[2]
+txt = open(p, encoding="utf-8").read()
+txt = re.sub(r"^version = \".*\"", "version = \"%s\"" % v, txt, count=1, flags=re.M)
+open(p, "w", encoding="utf-8").write(txt)
+' "$TOML" "$DEV_VERSION"
 
 echo "==> building and installing $DEV_VERSION"
 rm -rf "$ROOT/chimerax/build" "$ROOT/chimerax/dist" "$ROOT/chimerax"/*.egg-info
-OUT="$("$CX" --nogui --silent --exit --cmd "devel install $ROOT/chimerax ; exit" 2>&1)" || true
+INSTALL_RC=0
+OUT="$("$CX" --nogui --silent --exit --cmd "devel install \"$ROOT/chimerax\" ; exit" 2>&1)" || INSTALL_RC=$?
 echo "$OUT" | grep -iE "^error|Traceback|is in use" | head -5 || true
 
 restore_version
 trap - EXIT
+
+if [ "$INSTALL_RC" -ne 0 ]; then
+  echo "    FAILED: devel install exited with $INSTALL_RC" >&2
+  echo "$OUT" | tail -20 >&2
+  exit "$INSTALL_RC"
+fi
 
 SITE="$HOME/Library/Application Support/ChimeraX/${APP##*ChimeraX-}"
 SITE="${SITE%.app}/lib/python/site-packages"
@@ -81,8 +95,9 @@ OUT="$("$CX" --nogui --exit --cmd "usage hitpick analyze ; exit" 2>&1)"
 if echo "$OUT" | grep -q "'hitpick analyze'"; then
   echo "    hitpick analyze is registered"
 else
-  echo "    FAILED: hitpick analyze did not register"
-  echo "$OUT" | grep -iE "error|No module named|Traceback" | head -5
+  echo "    FAILED: hitpick analyze did not register" >&2
+  echo "$OUT" | grep -iE "error|No module named|Traceback" | head -5 >&2
+  exit 1
 fi
 
 echo "done. In ChimeraX:  hitpick setup"

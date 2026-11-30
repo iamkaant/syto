@@ -97,14 +97,16 @@ class StrainFinding:
 
 # ---------------------------------------------------------------- clashes
 
-def _bonded_within(ms, max_bonds=DEFAULT_BOND_SEPARATION):
+def _bonded_within(ms, max_bonds=DEFAULT_BOND_SEPARATION, atoms=None):
     """Pairs separated by at most `max_bonds` bonds, which never clash.
 
-    Same meaning as ChimeraX's `bond_separation`.
+    Same meaning as ChimeraX's `bond_separation`. When `atoms` is given,
+    only traverse starting from those indices (avoids walking the whole
+    receptor on every ligand pose).
     """
-    n = ms.n_atoms
+    indices = range(ms.n_atoms) if atoms is None else [int(a) for a in atoms]
     close = set()
-    for i in range(n):
+    for i in indices:
         frontier = {i}
         seen = {i}
         for _ in range(max_bonds):
@@ -116,6 +118,8 @@ def _bonded_within(ms, max_bonds=DEFAULT_BOND_SEPARATION):
                         nxt.add(b)
                         seen.add(b)
             frontier = nxt
+            if not frontier:
+                break
         for b in seen:
             if b != i:
                 close.add((min(i, b), max(i, b)))
@@ -217,7 +221,7 @@ def find_internal_clashes(ms, overlap_cutoff=DEFAULT_CLASH_OVERLAP,
     rad = atom_radii(ms, radii)
     probe = float(rad.max()) * 2 + 0.1
     ii, jj, dd = ms.pairs_within(probe, lig, lig)
-    close = _bonded_within(ms, bond_separation)
+    close = _bonded_within(ms, bond_separation, atoms=np.flatnonzero(lig))
     out = []
     seen = set()
     for i, j, d in zip(ii, jj, dd):

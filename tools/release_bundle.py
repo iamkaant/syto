@@ -199,8 +199,20 @@ def python_for_data():
     return sys.executable
 
 
-def build_data(strict):
+def build_data(strict, check_only=False):
     py = python_for_data()
+    if check_only:
+        cmd = [py, os.path.join(HERE, "build_data.py"), "--check"]
+        if strict:
+            cmd.append("--release")
+        r = run(cmd, cwd=ROOT)
+        if r.returncode != 0:
+            raise Failed("the handbook data check failed:\n"
+                         + (r.stdout + r.stderr)[-2000:])
+        for line in r.stdout.strip().splitlines():
+            say("       " + line)
+        ok("handbook data validated")
+        return
     cmd = [py, os.path.join(HERE, "build_data.py"), "--quiet"]
     if strict:
         cmd.append("--release")
@@ -217,16 +229,17 @@ def build_data(strict):
     ok("handbook data built and validated")
 
 
-def vendor_core():
+def vendor_core(check_only=False):
     py = python_for_data()
     v = os.path.join(HERE, "vendor_core.py")
-    r = run([py, v], cwd=ROOT)
-    if r.returncode != 0:
-        raise Failed("vendoring the core failed:\n" + r.stdout + r.stderr)
+    if not check_only:
+        r = run([py, v], cwd=ROOT)
+        if r.returncode != 0:
+            raise Failed("vendoring the core failed:\n" + r.stdout + r.stderr)
     r = run([py, v, "--check"], cwd=ROOT)
     if r.returncode != 0:
-        raise Failed("the vendored core does not match core/ even after "
-                     "copying it:\n" + r.stdout + r.stderr)
+        raise Failed("the vendored core does not match core/:\n"
+                     + r.stdout + r.stderr)
     ok("core vendored into the bundle and verified against core/")
 
 
@@ -262,7 +275,7 @@ def build_wheel(app, version):
             shutil.rmtree(os.path.join(BUNDLE, n), ignore_errors=True)
 
     r = run([cx, "--nogui", "--silent", "--exit",
-             "--cmd", "devel build %s ; exit" % BUNDLE], timeout=1800)
+             "--cmd", 'devel build "%s" ; exit' % BUNDLE], timeout=1800)
     out = r.stdout + r.stderr
     wheels = []
     dist = os.path.join(BUNDLE, "dist")
@@ -371,7 +384,7 @@ def check_imports(wheel):
             "print('torsion classes', len((qm_reference() or {}).get("
             "'classes', {})), 'warn at', QM_WARN_KCAL)\n"
         ) % vendor
-        r = run([sys.executable, "-I", "-c", code], cwd=tmp)
+        r = run([python_for_data(), "-I", "-c", code], cwd=tmp)
         if r.returncode != 0:
             raise Failed("the core inside the wheel does not import:\n"
                          + (r.stdout + r.stderr)[-2000:])
@@ -408,16 +421,18 @@ def main():
 
     try:
         version = check_version(a.version or read_version())
+        check_not_published(version, a.offline)
+        head = check_clean_tree(a.allow_dirty)
+        if a.check:
+            build_data(a.strict_data, check_only=True)
+            vendor_core(check_only=True)
+            say("\nchecks passed; nothing built (--check)")
+            return 0
         if a.version and write_version(a.version):
             say("       wrote version %s into chimerax/pyproject.toml "
                 "- commit it" % a.version)
-        check_not_published(version, a.offline)
-        head = check_clean_tree(a.allow_dirty)
         build_data(a.strict_data)
         vendor_core()
-        if a.check:
-            say("\nchecks passed; nothing built (--check)")
-            return 0
         wheel = build_wheel(a.app, version)
         check_wheel(wheel, version)
         check_imports(wheel)

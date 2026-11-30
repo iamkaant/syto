@@ -276,6 +276,8 @@ let torsionRows = [], torsionWarn = null, torsionPick = null,
 // The last scene drawn, so the legend can be rebuilt without asking
 // the engine for it again.
 let lastScene = null;
+let lastHit = null;
+let lastScales = [];
 let enabled = null;   // null = whatever the core defaults to
 
 const TYPES = [
@@ -285,7 +287,7 @@ const TYPES = [
   ["halogen_bond", "halogen bond"],
   ["metal_coordination", "metal coordination"],
   ["hydrophobic", "hydrophobic"],
-  ["hbond_weak", "weak H-bond"]
+  ["weak_hbond", "weak H-bond"]
 ];
 
 function say(text, bad) {
@@ -353,8 +355,8 @@ function baseSnapshot(hit, scales) {
       unsatisfied: lastResult.unsatisfied || [],
       worst_overlap: lastResult.strain ? lastResult.strain.worst_overlap : null
     } : null,
-    hit: hit || null,
-    scales: scales || [],
+    hit: hit !== undefined ? hit : lastHit,
+    scales: scales !== undefined ? scales : lastScales,
     torsions: torsionRows.map((r) => ({...r, selected: r.bond === torsionPick})),
     torsion_warn_kcal: torsionWarn,
     torsion: torsionProfile,
@@ -421,6 +423,15 @@ $("go").onclick = async () => {
     say("reading poses&hellip;");
     siteUnion = new Map();
     lastSiteSig = null;
+    myGrades = {};
+    predicted = {};
+    suggestions = [];
+    alState = {poses: 0, graded: 0, trained: false};
+    lastHit = null;
+    lastScales = [];
+    lastScene = null;
+    lastResult = null;
+    $("suggestbox").style.display = "none";
     const p = await bridge.call("loadPoses", {...files.lig, limit: 2000});
     poses = p.names;
 
@@ -462,10 +473,18 @@ $("go").onclick = async () => {
       + (nmod !== p.count ? " (viewer sees " + nmod + ")" : "");
 
     const restored = restoreLocal();
+    let restoredCount = 0;
     if (restored) {
-      myGrades = restored;
-      say("found grades for this file from a previous visit; they will be "
-          + "applied as the poses are analysed");
+      myGrades = {};
+      for (const [k, v] of Object.entries(restored)) {
+        const idx = +k;
+        if (!Number.isInteger(idx) || idx < 0 || idx >= poses.length || !v) continue;
+        try {
+          alState = await bridge.call("grade", {index: idx, value: v});
+          myGrades[idx] = v;
+          restoredCount++;
+        } catch (e) { /* skip invalid entry */ }
+      }
     }
     renderPoseOptions();
     $("pose").onchange = () => analyse(+$("pose").value);
@@ -473,8 +492,12 @@ $("go").onclick = async () => {
     renderToggles();
     viewer.setRibbon($("opt-ribbon").checked);
     await analyse(0);
+    await refreshAl();
     viewer.focusSite();
     if (short) say(esc(short), true);
+    else if (restoredCount) {
+      say("restored " + restoredCount + " grade(s) from a previous visit");
+    }
   } catch (e) {
     say("failed: " + esc(errText(e)), true);
   } finally {
@@ -482,8 +505,8 @@ $("go").onclick = async () => {
   }
 };
 
-$("prev").onclick = () => analyse(Math.max(0, current - 1));
-$("next").onclick = () => analyse(Math.min(poses.length - 1, current + 1));
+$("prev").onclick = () => { if (poses.length) analyse(Math.max(0, current - 1)); };
+$("next").onclick = () => { if (poses.length) analyse(Math.min(poses.length - 1, current + 1)); };
 $("g-bad").onclick = () => gradePose("bad");
 $("g-maybe").onclick = () => gradePose("maybe");
 $("g-good").onclick = () => gradePose("good");
@@ -585,10 +608,14 @@ function wireGutter(id, side) {
       el.classList.remove("dragging");
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      el.removeEventListener("lostpointercapture", up);
       saveView();
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("lostpointercapture", up);
   });
   // Double-click puts it back where it started.
   el.addEventListener("dblclick", () => {
@@ -667,37 +694,45 @@ function restoreView() {
 // finish - not the last one asked for - is what you end up looking at,
 // with the others' work drawn over it.
 let analyseSeq = 0;
+let redrawSeq = 0;
 
 async function analyse(i) {
+  if (!poses.length || i < 0 || i >= poses.length) return;
   const my = ++analyseSeq;
   current = i;
+  lastHit = null;
+  lastScales = [];
   $("pose").value = String(i);
   $("posen").textContent = (i + 1) + " of " + poses.length;
   say("analysing&hellip;");
-  // Which stranded atoms are reported is part of the analysis, not of
-  // the drawing, so the status line, the panel and the marks in the view
-  // can never disagree about how many there are.
-  const res = await bridge.call("analyse",
-    {index: i, enabled: enabled, strain: true,
-     strandedDonors: $("opt-strand-don").checked,
-     strandedAcceptors: $("opt-strand-acc").checked});
-  if (my !== analyseSeq) return;
-  lastResult = res;
-  await loadTorsions();
-  if (my !== analyseSeq) return;
-  await viewer.showPose(i);
-  if (my !== analyseSeq) return;
-  renderPose(res);
-  await redraw();
-  if (my !== analyseSeq) return;
-  sendPanel(baseSnapshot());
-  setGradeButtons(gradeOf(i));
-  $("gradestate").innerHTML = gradeState(i);
-  $("pose").value = String(i);
-  document.querySelectorAll("#suggestions .srow").forEach((el) => {
-    el.classList.toggle("on", +el.getAttribute("data-i") === i);
-  });
-  say(esc(res.name) + " &middot; " + esc(res.summary));
+  try {
+    // Which stranded atoms are reported is part of the analysis, not of
+    // the drawing, so the status line, the panel and the marks in the view
+    // can never disagree about how many there are.
+    const res = await bridge.call("analyse",
+      {index: i, enabled: enabled, strain: true,
+       strandedDonors: $("opt-strand-don").checked,
+       strandedAcceptors: $("opt-strand-acc").checked});
+    if (my !== analyseSeq) return;
+    lastResult = res;
+    await loadTorsions(my);
+    if (my !== analyseSeq) return;
+    await viewer.showPose(i);
+    if (my !== analyseSeq) return;
+    renderPose(res);
+    await redraw();
+    if (my !== analyseSeq) return;
+    sendPanel(baseSnapshot());
+    setGradeButtons(gradeOf(i));
+    $("gradestate").innerHTML = gradeState(i);
+    $("pose").value = String(i);
+    document.querySelectorAll("#suggestions .srow").forEach((el) => {
+      el.classList.toggle("on", +el.getAttribute("data-i") === i);
+    });
+    say(esc(res.name) + " &middot; " + esc(res.summary));
+  } catch (e) {
+    if (my === analyseSeq) say("analysis failed: " + esc(errText(e)), true);
+  }
 }
 
 // The pocket, across poses.
@@ -719,12 +754,12 @@ function siteCoords(scene) {
 
 async function redraw() {
   if (!viewer || !lastResult) return;
-  // The engine holds one analysed pose. If a newer analysis landed while
-  // this scene was being fetched, the scene is of a different ligand
-  // than the one on screen - so drop it rather than draw it.
+  // The engine holds one analysed pose. If a newer analysis or redraw landed
+  // while this scene was being fetched/drawn, drop the stale draw.
   const my = analyseSeq;
+  const rmy = ++redrawSeq;
   const scene = await bridge.call("scene", {});
-  if (my !== analyseSeq) return;
+  if (my !== analyseSeq || rmy !== redrawSeq) return;
   if ($("opt-site").checked) {
     const coords = siteCoords(scene);
     // Rebuilding an identical pocket is what "re-showing them every
@@ -736,19 +771,23 @@ async function redraw() {
               + coords.map((c) => c.join(",")).join(";");
     if (sig !== lastSiteSig || !viewer.site) {
       await viewer.showSite(coords);
+      if (my !== analyseSeq || rmy !== redrawSeq) return;
       lastSiteSig = sig;
     }
   } else {
     await viewer.clearSite();
+    if (my !== analyseSeq || rmy !== redrawSeq) return;
     lastSiteSig = null;
   }
   const n = await viewer.drawScene(scene, {
     labels: $("opt-labels").checked,
     clashes: $("opt-clashes").checked
   });
+  if (my !== analyseSeq || rmy !== redrawSeq) return;
   // Marked after the pocket is drawn, so a flagged pocket atom's residue
   // is already on screen under its mark.
   await viewer.showStranded(scene.stranded);
+  if (my !== analyseSeq || rmy !== redrawSeq) return;
   lastScene = scene;
   renderLegend(scene);
   if (viewer.lastMissed) {
@@ -761,22 +800,30 @@ async function redraw() {
 // because a stale cached worker will not have the method, and a pose
 // that still analyses and draws is worth more than one that throws over
 // a list.
-async function loadTorsions() {
+async function loadTorsions(seq) {
+  const my = seq === undefined ? analyseSeq : seq;
   torsionRows = []; torsionWarn = null;
   torsionPick = null; torsionProfile = null;
   if (viewer) await viewer.clearTorsion();
+  if (my !== analyseSeq) return;
   renderLegend(lastScene);
   try {
     const t = await bridge.call("torsions", {});
-    torsionRows = t.rows || [];
-    torsionWarn = t.warn_kcal;
+    if (my !== analyseSeq) return;
+    const rows = t.rows || [];
+    const warn = t.warn_kcal;
     // The worst one by default, exactly as the ChimeraX panel does, so
     // the profile is there before anything has been clicked.
-    if (torsionRows.length) {
-      torsionProfile = await bridge.call("torsionProfile", {});
+    let prof = null;
+    if (rows.length) {
+      prof = await bridge.call("torsionProfile", {});
+      if (my !== analyseSeq) return;
     }
+    torsionRows = rows;
+    torsionWarn = warn;
+    torsionProfile = prof;
   } catch (e) {
-    say("torsions unavailable: " + esc(errText(e)), true);
+    if (my === analyseSeq) say("torsions unavailable: " + esc(errText(e)), true);
   }
 }
 
@@ -810,6 +857,7 @@ async function pickTorsion(bond) {
 // to step to the next pose and return, which is not a way back.
 async function clearTorsionPick(quiet) {
   const had = torsionPick !== null || (viewer && viewer.torsion);
+  if (!had) return false;
   torsionPick = null;
   if (viewer) await viewer.clearTorsion();
   try {
@@ -818,7 +866,7 @@ async function clearTorsionPick(quiet) {
   } catch (e) { torsionProfile = null; }
   renderLegend(lastScene);
   sendPanel(baseSnapshot());
-  if (had && !quiet) say("selection cleared");
+  if (!quiet) say("selection cleared");
   return had;
 }
 
@@ -884,7 +932,9 @@ async function onAtomClick(xyz, name) {
     const hit = await bridge.call("explainAt",
       {x: xyz[0], y: xyz[1], z: xyz[2]});
     if (hit.error) { say(esc(hit.error), true); return; }
-    sendPanel(baseSnapshot(hit, hit.scales || []));
+    lastHit = hit;
+    lastScales = hit.scales || [];
+    sendPanel(baseSnapshot());
   } catch (e) {
     say("explain failed: " + esc(errText(e)), true);
   }
@@ -938,6 +988,7 @@ async function featuriseAll() {
   const total = poses.length;
   const t0 = performance.now();
   let at = alState.poses || 0;
+  const startAt = at;
   try {
     while (featurising && at < total) {
       const r = await bridge.call("featurise",
@@ -946,7 +997,7 @@ async function featuriseAll() {
       alState.poses = r.total_known;
       const pct = Math.round(100 * at / total);
       $("featbar").firstElementChild.style.width = pct + "%";
-      const rate = (performance.now() - t0) / 1000 / Math.max(1, at);
+      const rate = (performance.now() - t0) / 1000 / Math.max(1, at - startAt);
       $("modelstate").innerHTML = at + " of " + total + " analysed &middot; "
         + Math.round(rate * 1000) + " ms each &middot; about "
         + Math.max(1, Math.round(rate * (total - at))) + " s left";
@@ -987,16 +1038,17 @@ function gradeOf(i) { return myGrades[i] || null; }
 
 async function gradePose(value) {
   if (!canGradeNow()) return;
+  const idx = current;
   try {
-    alState = await bridge.call("grade", {index: current, value: value});
+    alState = await bridge.call("grade", {index: idx, value: value});
   } catch (e) {
     say("could not grade: " + esc(errText(e)), true);
     return;
   }
-  myGrades[current] = value;
+  myGrades[idx] = value;
   await refreshAl();
   renderPoseOptions();
-  if ($("opt-advance").checked) await advance();
+  if ($("opt-advance").checked && current === idx) await advance();
 }
 
 async function advance() {
@@ -1059,7 +1111,7 @@ function download(name, text, mime) {
 
 function csvCell(v) {
   const s = String(v == null ? "" : v);
-  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
 // The thing that leaves the building. The saved party is for carrying on
@@ -1093,6 +1145,10 @@ async function loadPartyFile(file) {
   try {
     const r = await bridge.call("loadParty", {text: await file.text()});
     myGrades = {};
+    const byIdx = r.grades_by_index || {};
+    for (const [k, v] of Object.entries(byIdx)) {
+      myGrades[+k] = v;
+    }
     say("restored " + r.restored + " grade(s)"
         + (r.unmatched ? " \u00b7 " + r.unmatched
            + " did not match a pose in this file" : ""),
@@ -1101,6 +1157,8 @@ async function loadPartyFile(file) {
     renderPoseOptions();
   } catch (e) {
     say("could not load that party: " + esc(errText(e)), true);
+  } finally {
+    $("loadfile").value = "";
   }
 }
 
@@ -1254,17 +1312,22 @@ function fileProtocolNotice() {
 function registerOffline() {
   if (!("serviceWorker" in navigator)) return;
   if (location.protocol !== "https:") return;
-  navigator.serviceWorker.register("sw.js").then(function (reg) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js", {updateViaCache: "none"}).then(function (reg) {
     window.__offline = reg;
   }).catch(function () { /* offline use is a bonus, not a requirement */ });
-  // A new worker taking over means the files under it have changed.
-  // Reload once, so the page you are looking at matches the code that
-  // is now being served rather than half of each.
+  // Only reload when REPLACING an older active worker (not on the first visit
+  // when controller transitions null -> active) and only before files are loaded
+  // so an active session's unsaved work is never wiped mid-party.
   var reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", function () {
-    if (reloaded) return;
+    if (!hadController || reloaded) return;
     reloaded = true;
-    location.reload();
+    if (!poses.length) {
+      location.reload();
+    } else {
+      say("an update is ready &mdash; reload when convenient to use the latest version");
+    }
   });
 }
 

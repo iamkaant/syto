@@ -365,14 +365,14 @@ function hpFoldSummary(s) {
 }
 
 function esc(s) {
-  return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
-    return ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"})[c];
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"})[c];
   });
 }
 
 function qbar(q) {
   var pct = Math.round(Math.max(0, Math.min(1, q)) * 100);
-  var col = q > 0.66 ? "var(--good)" : (q > 0.4 ? "var(--cation)" : "var(--salt)");
+  var col = q >= 0.55 ? "var(--good)" : (q >= 0.25 ? "var(--cation)" : "var(--salt)");
   return '<span class="q"><i style="width:' + pct + '%;background:' + col + '"></i></span>';
 }
 
@@ -492,7 +492,7 @@ function renderTorsions(rows, warnKcal, torsion, picked) {
   if (picked) open = true;
 
   el.innerHTML = '<details class="fold" id="fold-torsions"'
-    + (open ? " open" : "") + ' ontoggle="hpRemember(this)">'
+    + (open ? " open" : "") + '>'
     + '<summary><span>Torsions worth a look</span>'
     + '<i class="sum">' + esc(sum) + "</i></summary>"
     + '<div class="card" style="padding:4px 6px">' + body
@@ -503,6 +503,18 @@ function renderTorsions(rows, warnKcal, torsion, picked) {
     + "Orange is measured above " + (warnKcal || 3) + " kcal/mol above "
     + "that bond class&rsquo;s own minimum; the rest are a geometric rule "
     + "being careful, or a smaller measured cost.</div></div></details>";
+  // Only persist explicit user toggles — never the programmatic `open`
+  // attribute above, which fires `toggle` asynchronously on insertion.
+  var det = document.getElementById("fold-torsions");
+  if (det) {
+    var sm = det.querySelector("summary");
+    if (sm) sm.addEventListener("click", function () { det._userToggle = true; });
+    det.addEventListener("toggle", function () {
+      if (!det._userToggle) return;
+      det._userToggle = false;
+      hpRemember(det);
+    });
+  }
 }
 
 function renderPose(p) {
@@ -570,10 +582,14 @@ function renderPose(p) {
         + "&nbsp;&Aring;"
         + (lim.distance ? ' <span class="lim">[' + lim.distance + "]</span>" : ""));
       for (var k in (i.angles || {})) {
-        if (i.angles[k] === null) continue;
-        var b = band((i.components || {})[k] != null ? i.components[k] : 1);
-        terms.push('<i class="band ' + b + '"></i>' + esc(k) + " "
-          + i.angles[k] + "&deg;"
+        var av = i.angles[k];
+        if (av === null || av === undefined || isNaN(av)) continue;
+        var isLen = (k === "offset" || k === "centroid");
+        var unit = isLen ? "&nbsp;&Aring;" : "&deg;";
+        var compVal = (i.components || {})[k];
+        var dot = (compVal != null)
+          ? '<i class="band ' + band(compVal) + '"></i>' : "";
+        terms.push(dot + esc(k) + " " + av + unit
           + (lim[k] ? ' <span class="lim">[' + lim[k] + "]</span>" : ""));
       }
       h += '<tr class="ix" onclick="hp(\'highlight\',{atoms:\''

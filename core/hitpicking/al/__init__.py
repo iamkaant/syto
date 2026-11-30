@@ -64,7 +64,11 @@ class Grades:
                 raise ValueError("unknown grade %r; expected one of %s"
                                  % (grade, ", ".join(self.options)))
             grade = self.options.index(grade)
-        self._by_key[key] = int(grade)
+        r = int(grade)
+        if not (0 <= r < len(self.options)):
+            raise ValueError("grade rank %d out of range 0..%d"
+                             % (r, len(self.options) - 1))
+        self._by_key[key] = r
 
     def get(self, key):
         return self._by_key.get(key)
@@ -133,7 +137,7 @@ class Learner:
         return self.features[key]
 
     def add_features(self, key, vector, scores=None):
-        v = np.asarray(vector, dtype=np.float64)
+        v = np.array(vector, dtype=np.float64, copy=True)
         if v.shape != (TOTAL_BITS,):
             raise ValueError("feature vector is %s, expected (%d,)"
                              % (v.shape, TOTAL_BITS))
@@ -200,8 +204,8 @@ class Learner:
                            % only)
         return True, ""
 
-    def _fit_scaler(self, X):
-        self._mean = X.mean(axis=0)
+    def _compute_scaler(self, X):
+        mean = X.mean(axis=0)
         sd = X.std(axis=0)
         live = sd > 1e-8
         # a constant column carries no information; leaving its scale at 1
@@ -230,7 +234,10 @@ class Learner:
             for lo, hi, n in counts:
                 if n:
                     sd[lo:hi] = sd[lo:hi] * np.sqrt(n / share)
-        self._scale = sd
+        return mean, sd
+
+    def _fit_scaler(self, X):
+        self._mean, self._scale = self._compute_scaler(X)
 
     def block_variance(self, X=None):
         """Share of the first layer's input variance each block carries.
@@ -263,25 +270,30 @@ class Learner:
     DEFAULT_BATCH = 128
 
     def train(self, epochs=100, batch_size=DEFAULT_BATCH, patience=20,
-              minimum=8):
+              minimum=8, cancel_check=None):
         ok, why = self.can_train(minimum)
         if not ok:
             raise ValueError(why)
         keys = [k for k in self.grades.keys() if k in self.features]
-        X = np.stack([self.features[k] for k in keys])
-        self._fit_scaler(X)
-        X = self._apply_scaler(X)
+        X_raw = np.stack([self.features[k] for k in keys])
+        mean, scale = self._compute_scaler(X_raw)
+        X = (X_raw - mean) / scale
         Y = ordinal_targets([self.grades.rank(k) for k in keys],
                             len(self.options))
         cfg = dict(self.config)
         size = cfg.pop("committee_size")
         seed = cfg.pop("seed")
-        self.committee = Committee(X.shape[1], len(self.options), size=size,
-                                   seed=seed, **cfg)
-        self.committee.fit(X, Y, epochs=epochs, batch_size=batch_size,
-                           patience=patience)
+        committee = Committee(X.shape[1], len(self.options), size=size,
+                              seed=seed, **cfg)
+        committee.fit(X, Y, epochs=epochs, batch_size=batch_size,
+                      patience=patience, cancel_check=cancel_check)
+        # Swap in the trained model and its scaler only after fitting
+        # completes, so concurrent readers or a cancelled run never observe
+        # a half-trained committee or mismatched scaler.
+        self._mean, self._scale = mean, scale
+        self.committee = committee
         self.trained_on = len(keys)
-        self.history = self.committee.history
+        self.history = committee.history
         return self
 
     # ------------------------------------------------------- prediction
@@ -342,7 +354,7 @@ class Learner:
         if strategy == UNCERTAINTY:
             rows.sort(key=lambda kp: -kp[1]["uncertainty"])
         elif strategy == PREDICTION:
-            rows.sort(key=lambda kp: (-kp[1]["rank"], -kp[1]["uncertainty"]))
+            rows.sort(key=lambda kp: (-kp[1]["score"], -kp[1]["uncertainty"]))
         elif strategy == DISAGREEMENT:
             # only meaningful for poses that HAVE a grade, so the usual
             # exclude_graded must be turned off by the caller

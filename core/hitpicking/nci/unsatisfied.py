@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..elements import vdw_radius
+from ..elements import METALS, vdw_radius
 
 PROBE = 1.4               # water, Angstrom
 BURIED_SASA = 1.0         # A^2 of probe-accessible surface; below = buried
@@ -53,8 +53,6 @@ WATER_MIN_POLAR = 2.55
 WATER_MIN_OTHER = 3.05
 WATER_MIN_H = 2.10
 
-METALS = frozenset(("Li", "Na", "K", "Mg", "Ca", "Mn", "Fe", "Co", "Ni",
-                    "Cu", "Zn", "Cd", "Hg", "Mo"))
 # Acceptors in name only: a lone pair that is delocalised into a ring, a
 # carbonyl, a sulfonyl or a nitro group accepts so weakly (pKBHX around
 # zero or below on the Laurence scale, DOI 10.1021/jm801331y) that
@@ -65,7 +63,7 @@ WEAK_ACCEPTORS = frozenset((
     "amide_n_tertiary", "sulfonamide_n"))
 
 PAIRING_KINDS = frozenset(("hbond", "hbond_charged", "salt_bridge",
-                           "halogen_bond"))
+                           "halogen_bond", "metal_coordination"))
 
 
 class Unsatisfied:

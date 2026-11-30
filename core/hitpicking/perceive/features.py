@@ -280,11 +280,25 @@ def _in_carboxylate(ms, i):
 
 
 def _is_phosphate_or_sulfonate_o(ms, i):
+    if len(ms.attached_hydrogens(i)) > 0:
+        return False
     hv = ms.heavy_neighbors(i)
     if len(hv) != 1:
         return False
     x = int(hv[0])
     return str(ms.element[x]) in ("P", "S") and _n_oxygens(ms, x) >= 3
+
+
+def _is_zwitterionic_n(ms, i):
+    """Formally +1 nitrogen balanced by an adjacent anion (nitro, N-oxide, azide)."""
+    if str(ms.element[i]) != "N" or int(ms.formal_charge[i]) <= 0:
+        return False
+    if _terminal_oxygens(ms, i):
+        return True
+    for j in ms.heavy_neighbors(i):
+        if int(ms.formal_charge[int(j)]) < 0:
+            return True
+    return False
 
 
 def _is_ester_o(ms, i):
@@ -334,8 +348,13 @@ def classify_donor(ms, i: int):
     has_h_info = bool(ms.meta.get("has_hydrogens", True))
 
     if nh == 0 and has_h_info:
-        # Explicit hydrogens are present and this atom has none.
-        if int(ms.formal_charge[i]) > 0 and el == "N":
+        # Explicit hydrogens are present and this atom has none. Only treat a
+        # formally +1 N as an H-omitted ammonium donor if it still has an open
+        # valence (exclude quaternary R4N+, nitro, N-oxide, and sp azides).
+        if (int(ms.formal_charge[i]) > 0 and el == "N"
+                and not _is_zwitterionic_n(ms, i)
+                and len(ms.heavy_neighbors(i)) < 4
+                and ms.hyb[i] != HYB_SP):
             return ("ammonium_n", "cationic N (H positions not in file)")
         return None
     if nh == 0 and not has_h_info:
@@ -487,10 +506,6 @@ def find_charged_groups(ms):
                     seen.add(key)
                     out.append(Feature("cation", "amidinium", [i] + ns, root=i,
                                        note=_prot_note(ms, "amidine")))
-        elif el == "C" and ms.hyb[i] == HYB_SP2:
-            pass
-        elif el in ("C",):
-            pass
 
         if el == "C":
             tos = _terminal_oxygens(ms, i)
@@ -509,7 +524,7 @@ def find_charged_groups(ms):
                     out.append(Feature(
                         "anion", "sulfonate" if el == "S" else "phosphate",
                         [i] + tos, root=i, note="assumed deprotonated"))
-        if el == "N" and int(ms.formal_charge[i]) > 0:
+        if el == "N" and int(ms.formal_charge[i]) > 0 and not _is_zwitterionic_n(ms, i):
             key = ("ncat", i)
             if key not in seen:
                 seen.add(key)

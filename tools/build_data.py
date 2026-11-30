@@ -225,17 +225,11 @@ def build(strict_release=False, write=True, quiet=False):
         for e in local + external:
             if e.get("curation_status") not in ("verified",):
                 errors.append("%s: not verified (release build)" % e["id"])
-
-    if not quiet:
-        for w in warnings[:40]:
-            print("  warning: %s" % w)
-        if len(warnings) > 40:
-            print("  ... and %d more warnings" % (len(warnings) - 40))
-    if errors:
-        print("\n%d error(s):" % len(errors), file=sys.stderr)
-        for e in errors[:40]:
-            print("  ERROR: %s" % e, file=sys.stderr)
-        sys.exit(1)
+            for v in iter_values(e):
+                vs = v.get("curation_status")
+                if vs is not None and vs != "verified":
+                    errors.append("%s: value %s is %s (release build)"
+                                  % (e["id"], v.get("quantity"), vs))
 
     # ---- stats -----------------------------------------------------------
     n_values = sum(len(iter_values(e)) for e in local + external)
@@ -321,7 +315,24 @@ def build(strict_release=False, write=True, quiet=False):
             resolved[q] = rec
         representative[mid] = resolved
 
-    entries = {e["id"]: e for e in local + external}
+    entries = {}
+    for e in local + external:
+        eid = e["id"]
+        if eid in entries:
+            errors.append("duplicate entry id %r" % eid)
+        entries[eid] = e
+
+    if not quiet:
+        for w in warnings[:40]:
+            print("  warning: %s" % w)
+        if len(warnings) > 40:
+            print("  ... and %d more warnings" % (len(warnings) - 40))
+    if errors:
+        print("\n%d error(s):" % len(errors), file=sys.stderr)
+        for e in errors[:40]:
+            print("  ERROR: %s" % e, file=sys.stderr)
+        sys.exit(1)
+
     for e in entries.values():
         st = summarise_quantities(e)
         if st:

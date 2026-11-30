@@ -137,7 +137,7 @@ class Interaction:
             "kind": self.kind, "label": self.label,
             "lig_atoms": list(self.lig_atoms), "rec_atoms": list(self.rec_atoms),
             "distance": round(self.distance, 3),
-            "angles": {k: (None if v is None else round(v, 1))
+            "angles": {k: (None if (v is None or v != v) else round(v, 1))
                        for k, v in self.angles.items()},
             "quality": round(self.quality, 3),
             "components": {k: round(v, 3) for k, v in self.components.items()
@@ -405,6 +405,7 @@ def detect_cation_pi(ms, feats, lig_mask, rec_mask):
             c_lig = all(lig_mask[a] for a in cat.atoms)
             if c_lig == r_lig:
                 continue
+            best = None
             for x in cat.atoms:
                 if str(ms.element[x]) == "C":
                     continue
@@ -419,18 +420,23 @@ def detect_cation_pi(ms, feats, lig_mask, rec_mask):
                 if asc is None or asc <= 0:
                     continue
                 q = float(np.sqrt(ds * asc))
-                lig_atoms = ring.atoms if r_lig else cat.atoms
-                rec_atoms = cat.atoms if r_lig else ring.atoms
-                out.append(Interaction(
-                    crit.key, crit, lig_atoms, rec_atoms, d,
-                    {"normal_offset": off}, q,
-                    {"distance": ds, "normal_offset": asc},
-                    [cat.note] if "assumed" in cat.note.lower() else [],
-                    (ring.moiety_id, cat.moiety_id),
-                    label="%s ... ring %s" % (ms.atom_label(x),
-                                              ms.atom_label(ring.atoms[0])),
-                ))
-                break
+                cand = (q, -d, x, d, off, ds, asc)
+                if best is None or cand[:2] > best[:2]:
+                    best = cand
+            if best is None:
+                continue
+            q, _, x, d, off, ds, asc = best
+            lig_atoms = ring.atoms if r_lig else cat.atoms
+            rec_atoms = cat.atoms if r_lig else ring.atoms
+            out.append(Interaction(
+                crit.key, crit, lig_atoms, rec_atoms, d,
+                {"normal_offset": off}, q,
+                {"distance": ds, "normal_offset": asc},
+                [cat.note] if "assumed" in cat.note.lower() else [],
+                (ring.moiety_id, cat.moiety_id),
+                label="%s ... ring %s" % (ms.atom_label(x),
+                                          ms.atom_label(ring.atoms[0])),
+            ))
     return out
 
 
@@ -509,6 +515,12 @@ def detect_metal_coordination(ms, feats, lig_mask, rec_mask):
     if not is_metal.any():
         return out
     donor_ok = np.array([e in POLAR_ACCEPTOR_ELEMENTS for e in el], dtype=bool)
+    # Protonated/quaternary N carries no lone pair and cannot coordinate a cation
+    for idx_n in np.flatnonzero(donor_ok & (ms.element == "N")):
+        idx_n = int(idx_n)
+        if int(ms.formal_charge[idx_n]) > 0 or len(ms.neighbors(idx_n)) >= 4:
+            donor_ok[idx_n] = False
+    acceptors = {f.root: f.moiety_id for f in feats.get("acceptors", ())}
 
     widest = max(C.metal_envelope(e)[2] for e in set(el) if e in METALS)
     for metal_is_lig in (True, False):
@@ -538,11 +550,70 @@ def detect_metal_coordination(ms, feats, lig_mask, rec_mask):
                 flags.append("short for %s, check the ion assignment" % el[m_i])
             lig_a = (m_i,) if metal_is_lig else (d_i,)
             rec_a = (d_i,) if metal_is_lig else (m_i,)
+            dm = acceptors.get(d_i) or "metal_donor"
+            mids = ("metal", dm) if metal_is_lig else (dm, "metal")
             out.append(Interaction(
                 crit.key, this, lig_a, rec_a, dist, {}, q,
-                {"distance": q}, flags, (None, None),
+                {"distance": q}, flags, mids,
                 label="%s ... %s" % (ms.atom_label(m_i), ms.atom_label(d_i)),
                 key_pair=(m_i, d_i)))
+    return out
+
+
+def detect_weak_hbonds(ms, feats, lig_mask, rec_mask):
+    """Weak C-H...O/N hydrogen bonds (off by default)."""
+    out = []
+    crit = C.WEAK_HBOND
+    has_h = feats["has_hydrogens"]
+    if not has_h:
+        return out
+    acceptors = {f.root: f for f in feats["acceptors"]
+                 if str(ms.element[f.root]) in ("O", "N")}
+    if not acceptors:
+        return out
+    amask = np.zeros(ms.n_atoms, bool)
+    for a in acceptors:
+        amask[a] = True
+    cmask = (ms.element == "C")
+    for donor_side_is_lig in (True, False):
+        dsel = cmask & (lig_mask if donor_side_is_lig else rec_mask)
+        asel = amask & (rec_mask if donor_side_is_lig else lig_mask)
+        if not dsel.any() or not asel.any():
+            continue
+        ii, jj, dd = ms.pairs_within(crit.d_max, dsel, asel)
+        for c_i, a_i, dist in zip(ii, jj, dd):
+            c_i, a_i = int(c_i), int(a_i)
+            if c_i == a_i or _are_bonded(ms, c_i, a_i):
+                continue
+            ds = distance_score(dist, crit)
+            if ds <= 0:
+                continue
+            hyds = ms.attached_hydrogens(c_i)
+            if len(hyds) == 0:
+                continue
+            best = None
+            for h in hyds:
+                h = int(h)
+                dha = ms.angle(c_i, h, a_i)
+                s = angle_score(dha, *crit.angles["dha"])
+                if s is None or s <= 0:
+                    continue
+                q = float(np.sqrt(ds * s))
+                cand = (q, h, dha, s)
+                if best is None or cand[0] > best[0]:
+                    best = cand
+            if best is None:
+                continue
+            q, h, dha, s = best
+            lig_a = (c_i, h) if donor_side_is_lig else (a_i,)
+            rec_a = (a_i,) if donor_side_is_lig else (c_i, h)
+            out.append(Interaction(
+                crit.key, crit, lig_a, rec_a, dist, {"dha": dha}, q,
+                {"distance": ds, "dha": s}, [],
+                ("ch_donor", acceptors[a_i].moiety_id),
+                label="%s -> %s" % (ms.atom_label(c_i), ms.atom_label(a_i)),
+                key_pair=(c_i, a_i),
+            ))
     return out
 
 
@@ -569,10 +640,12 @@ def detect_hydrophobic(ms, feats, lig_mask, rec_mask):
 
 DETECTORS = {
     "hbond": detect_hbonds,
+    "weak_hbond": detect_weak_hbonds,
     "salt_bridge": detect_salt_bridges,
     "pi_stack": detect_pi_stacking,
     "cation_pi": detect_cation_pi,
     "halogen_bond": detect_halogen_bonds,
+    "metal_coordination": detect_metal_coordination,
     "hydrophobic": detect_hydrophobic,
 }
 
@@ -634,6 +707,10 @@ def detect_interactions(ms, enabled=None, include_weak_hbonds=False,
     if {"hbond", "hbond_charged"} & enabled:
         out += detect_hbonds(ms, feats, lig_mask, rec_mask,
                              include_weak=include_weak_hbonds)
+    if include_weak_hbonds or "weak_hbond" in enabled:
+        out += detect_weak_hbonds(ms, feats, lig_mask, rec_mask)
+        if include_weak_hbonds:
+            enabled.add("weak_hbond")
     if "salt_bridge" in enabled:
         out += detect_salt_bridges(ms, feats, lig_mask, rec_mask)
     if {"pi_stack_parallel", "pi_stack_tshaped"} & enabled:
@@ -647,8 +724,10 @@ def detect_interactions(ms, enabled=None, include_weak_hbonds=False,
     if "hydrophobic" in enabled:
         out += detect_hydrophobic(ms, feats, lig_mask, rec_mask)
 
-    out = _merge_salt_bridges_with_hbonds(out)
+    # Filter to enabled kinds BEFORE merging salt bridges with H-bonds, so
+    # disabling hbond_charged never swallows an enabled salt bridge.
     out = [i for i in out if i.kind in enabled]
+    out = _merge_salt_bridges_with_hbonds(out)
     out.sort(key=lambda i: -i.quality)
 
     counts = {}

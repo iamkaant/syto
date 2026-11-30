@@ -47,9 +47,34 @@ CORE_URL = ("https://github.com/pyodide/pyodide/releases/download/"
 WHEEL_URL = ("https://cdn.jsdelivr.net/pyodide/v%s/full/%s"
              % (PYODIDE_VERSION, NUMPY_WHEEL))
 
+# Expected SHA-256 digests of the extracted/downloaded pinned assets.
+SHA256 = {
+    NUMPY_WHEEL: "a292c1f5d7d8a2208cd5e94fc467604c131cabcd2fc14fed6eefde121e7fabdf",
+    "molstar.js": "4fc6493c2471db8834dcc391151b344d7017e4eb8a4eb76c152be5f9dbd23874",
+    "molstar.css": "22fbf73b75c11ef57687d08437c95dbfe8430ea895264f6da2b9b01e28bacc49",
+}
+
 # A generic client name: the fetch must not carry anything about whoever
 # is running it.
 HEADERS = {"User-Agent": "hitpicking-build"}
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_sha256(path, key):
+    want = SHA256.get(key)
+    if not want:
+        return
+    got = sha256_file(path)
+    if got != want:
+        raise RuntimeError(
+            "SHA-256 mismatch for %s: expected %s, got %s" % (key, want, got))
 
 
 def get(url, dest):
@@ -66,16 +91,17 @@ def fetch_molstar(force=False):
     Two files out of 17 MB. Extracted by exact name rather than by
     unpacking the archive, so nothing else in it is ever written to disk.
     """
-    marker = os.path.join(MOLSTAR_DIR, "molstar.js")
-    if os.path.exists(marker) and not force:
+    ready = all(os.path.exists(os.path.join(MOLSTAR_DIR, f))
+                for f in MOLSTAR_FILES.values())
+    if ready and not force:
         print("web/vendor/molstar already present")
         return 0
-    os.makedirs(MOLSTAR_DIR, exist_ok=True)
     print("fetching Mol* %s ..." % MOLSTAR_VERSION)
     with tempfile.TemporaryDirectory() as tmp:
         tgz = os.path.join(tmp, "molstar.tgz")
         n = get(MOLSTAR_URL, tgz)
         print("  %.1f MB downloaded" % (n / 1e6))
+        staged = {}
         with tarfile.open(tgz, "r:gz") as tf:
             for member, out in MOLSTAR_FILES.items():
                 try:
@@ -86,8 +112,16 @@ def fetch_molstar(force=False):
                     print("  %s is not in the tarball - the layout moved"
                           % member)
                     return 1
-                with src, open(os.path.join(MOLSTAR_DIR, out), "wb") as fh:
+                dest = os.path.join(tmp, out)
+                with src, open(dest, "wb") as fh:
                     shutil.copyfileobj(src, fh)
+                verify_sha256(dest, out)
+                staged[out] = dest
+        if force and os.path.isdir(MOLSTAR_DIR):
+            shutil.rmtree(MOLSTAR_DIR)
+        os.makedirs(MOLSTAR_DIR, exist_ok=True)
+        for out, dest in staged.items():
+            shutil.move(dest, os.path.join(MOLSTAR_DIR, out))
     total = sum(os.path.getsize(os.path.join(MOLSTAR_DIR, f))
                 for f in MOLSTAR_FILES.values())
     with open(os.path.join(MOLSTAR_DIR, "VERSION"), "w") as fh:
@@ -101,12 +135,12 @@ def main(argv):
     force = "--force" in argv
     if fetch_molstar(force):
         return 1
-    marker = os.path.join(VENDOR, "pyodide.mjs")
-    if os.path.exists(marker) and not force:
+    ready = (os.path.exists(os.path.join(VENDOR, "pyodide.mjs"))
+             and os.path.exists(os.path.join(VENDOR, NUMPY_WHEEL)))
+    if ready and not force:
         print("web/vendor/pyodide already present (--force to refetch)")
         return 0
 
-    os.makedirs(VENDOR, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tarball = os.path.join(tmp, "core.tar.bz2")
         print("fetching pyodide %s ..." % PYODIDE_VERSION)
@@ -123,12 +157,18 @@ def main(argv):
         if not os.path.isdir(root):
             print("unexpected archive layout; nothing extracted")
             return 1
-        for n in sorted(os.listdir(root)):
-            shutil.move(os.path.join(root, n), os.path.join(VENDOR, n))
 
-    print("fetching %s ..." % NUMPY_WHEEL)
-    n = get(WHEEL_URL, os.path.join(VENDOR, NUMPY_WHEEL))
-    print("  %.1f MB" % (n / 1e6))
+        print("fetching %s ..." % NUMPY_WHEEL)
+        wheel_tmp = os.path.join(root, NUMPY_WHEEL)
+        n = get(WHEEL_URL, wheel_tmp)
+        print("  %.1f MB" % (n / 1e6))
+        verify_sha256(wheel_tmp, NUMPY_WHEEL)
+
+        if force and os.path.isdir(VENDOR):
+            shutil.rmtree(VENDOR)
+        os.makedirs(VENDOR, exist_ok=True)
+        for name in sorted(os.listdir(root)):
+            shutil.move(os.path.join(root, name), os.path.join(VENDOR, name))
 
     total = sum(os.path.getsize(os.path.join(VENDOR, f))
                 for f in os.listdir(VENDOR)

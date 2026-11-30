@@ -262,9 +262,11 @@ def _has_ortho_substituent(ms, ring_atom, exclude):
 
 
 def _bears_double_bonded_o(ms, c):
+    if ms.hyb[c] != HYB_SP2:
+        return False
     for o in ms.heavy_neighbors(c):
         o = int(o)
-        if str(ms.element[o]) in ("O", "S", "N") \
+        if str(ms.element[o]) in ("O", "S") \
                 and len(ms.heavy_neighbors(o)) == 1 \
                 and len(ms.attached_hydrogens(o)) == 0:
             return True
@@ -406,11 +408,17 @@ def analyze_torsions(ms, ligand_only=True):
 
         elif btype in (CONJUGATED, BIARYL):
             twist = min(abs(angle), abs(180.0 - abs(angle)))
-            ring_side = a if _is_aromatic_carbon(ms, a) else (
-                b if _is_aromatic_carbon(ms, b) else None)
-            if ring_side is not None:
-                other = b if ring_side == a else a
-                ortho = _has_ortho_substituent(ms, ring_side, other)
+            if btype == BIARYL:
+                # Both rings can carry an ortho substituent; check both sides
+                # so the result never depends on bond endpoint order.
+                ortho = (_has_ortho_substituent(ms, a, b)
+                         or _has_ortho_substituent(ms, b, a))
+            else:
+                ring_side = a if _is_aromatic_carbon(ms, a) else (
+                    b if _is_aromatic_carbon(ms, b) else None)
+                if ring_side is not None:
+                    other = b if ring_side == a else a
+                    ortho = _has_ortho_substituent(ms, ring_side, other)
             sub = conjugated_subtype(ms, a, b) if btype == CONJUGATED else "biaryl"
             if btype == BIARYL:
                 if ortho and twist < BIARYL_FORCED_PLANAR:
@@ -596,7 +604,7 @@ def profile_text(view, width=46, height=11):
     span_x = (hi_x - lo_x) or 1
 
     def cx(a):
-        return int(round((a - lo_x) / span_x * (width - 1)))
+        return max(0, min(width - 1, int(round((a - lo_x) / span_x * (width - 1)))))
 
     def cy(e):
         return int(round((1.0 - e / hi_y) * (height - 1)))
@@ -643,8 +651,9 @@ def profile_text(view, width=46, height=11):
                % (view["x_label"], view["n_scans"]))
     if marker:
         e = marker["energy"]
-        out.append("    measured %+.0f deg -> %s deg from the minimum%s"
+        out.append("    measured %+.0f deg -> %s %s%s"
                    % (marker["measured"], marker["angle"],
+                      view["x_label"],
                       "" if e is None else ", costing %.1f kcal/mol" % e))
     return out
 
