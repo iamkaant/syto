@@ -36,9 +36,12 @@ from ..elements import METALS, vdw_radius
 PROBE = 1.4               # water, Angstrom
 BURIED_SASA = 1.0         # A^2 of probe-accessible surface; below = buried
 POCKET_RADIUS = 4.0       # receptor atoms this close to the ligand are judged
-CONTACT_MAX = 3.5         # donor...acceptor heavy-atom distance, lenient
+CONTACT_MAX = 3.5         # donor...acceptor heavy-atom distance, matches HBOND
 CONTACT_NO_H = 3.3        # the same, when there is no hydrogen to test
-DHA_MIN = 110.0           # D-H...A angle, lenient
+# Aligned with criteria.HBOND / WATER_DHA_MIN (120 deg) so there is no dead
+# zone where a buried donor at 110-119 deg gets neither an H-bond nor a
+# stranded warning.
+DHA_MIN = 120.0
 METAL_MAX = 2.8           # acceptor...metal
 SPHERE_POINTS = 96
 
@@ -59,8 +62,8 @@ WATER_MIN_H = 2.10
 # leaving it unpaired costs next to nothing. They are still drawn when
 # they do make a contact; they are just never accused.
 WEAK_ACCEPTORS = frozenset((
-    "nitro_o", "aniline_n", "furan_o", "pyrrole_type_n_substituted",
-    "amide_n_tertiary", "sulfonamide_n"))
+    "nitro_o", "aniline_n", "furan_o", "thiophene_s",
+    "pyrrole_type_n_substituted", "amide_n_tertiary", "sulfonamide_n"))
 
 PAIRING_KINDS = frozenset(("hbond", "hbond_charged", "salt_bridge",
                            "halogen_bond", "metal_coordination"))

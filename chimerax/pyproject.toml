@@ -4,7 +4,7 @@ build-backend = "chimerax.bundle_builder.cx_pep517"
 
 [project]
 name = "ChimeraX-Syto"
-version = "0.1.1"
+version = "0.1.2"
 license = { text = "MIT" }
 authors = [{ name = "Andrii Kyrylchuk" }]
 description = "Hit-picking helper: scored non-covalent interactions and a contextual molecular-interaction handbook, alongside ViewDock"

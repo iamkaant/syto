@@ -127,6 +127,9 @@ map:
   thioether_s:
     - hbond_thioether_thiol_s
     - sulfur_contacts
+  thiophene_s:
+    - hbond_furan_thiophene_pyrrole
+    - sulfur_contacts
   thiol_s:
     - hbond_thioether_thiol_s
   thiocarbonyl_s:
@@ -243,6 +246,9 @@ subfamily:
   furan_o:
     entry: hbond_furan_thiophene_pyrrole
     match: [furan]
+  thiophene_s:
+    entry: hbond_furan_thiophene_pyrrole
+    match: [thiophene]
   thioether_s:
     entry: hbond_thioether_thiol_s
     exclude: [thiol]
@@ -274,6 +280,7 @@ representative:
   oxazole_n3: oxazole
   thiazole_n3: Thiazole
   furan_o: furan
+  thiophene_s: Thiophene
   nitrile_n: Acetonitrile
   water_o: Water
   phenol_oh: Phenol

@@ -371,3 +371,76 @@ def test_web_site_atoms_pocket_only_waters_ions_cofactors(tmp_path, monkeypatch)
     assert (40.0, 0.0, 0.0) not in site
     assert (42.0, 0.0, 0.0) not in site
     assert (45.0, 0.0, 0.0) not in site
+
+
+def test_neutral_heterocycle_donors_thiophene_s_and_stranded_120_alignment():
+    from hitpicking.handbook import Handbook
+    from hitpicking.perceive.features import classify_acceptor, classify_donor
+
+    # 1. Neutral imidazole: N0(imine, 0 H), C1(ar), N2(NH, 1 H), C3(ar), C4(ar), H5 on N2
+    ms_im = MolSystem(
+        [[1.0, 0.0, 0.0], [0.0, 0.9, 0.0], [-1.0, 0.0, 0.0],
+         [-0.6, -1.1, 0.0], [0.6, -1.1, 0.0], [-1.9, 0.3, 0.0]],
+        ["N", "C", "N", "C", "C", "H"],
+        bonds=[[0, 1], [1, 2], [2, 3], [3, 4], [4, 0], [2, 5]],
+        hyb=[HYB_SP2] * 5 + [HYB_SP3],
+        aromatic=[True] * 5 + [False],
+        part=[PART_LIGAND] * 6,
+    )
+    assert classify_donor(ms_im, 2)[0] == "pyrrole_nh"
+
+    # Protonated imidazolium (both N0 and N2 carry H) -> charged_n_donor
+    ms_imp = MolSystem(
+        [[1.0, 0.0, 0.0], [0.0, 0.9, 0.0], [-1.0, 0.0, 0.0],
+         [-0.6, -1.1, 0.0], [0.6, -1.1, 0.0], [-1.9, 0.3, 0.0], [1.9, 0.3, 0.0]],
+        ["N", "C", "N", "C", "C", "H", "H"],
+        bonds=[[0, 1], [1, 2], [2, 3], [3, 4], [4, 0], [2, 5], [0, 6]],
+        hyb=[HYB_SP2] * 5 + [HYB_SP3, HYB_SP3],
+        aromatic=[True] * 5 + [False, False],
+        part=[PART_LIGAND] * 7,
+    )
+    assert classify_donor(ms_imp, 2)[0] == "charged_n_donor"
+
+    # 2. Aromatic ring sulfur (thiophene / thiazole) -> thiophene_s (pKBHX -0.50)
+    ms_th = MolSystem(
+        [[0.0, 1.0, 0.0], [-1.1, 0.2, 0.0], [-0.7, -1.0, 0.0],
+         [0.7, -1.0, 0.0], [1.1, 0.2, 0.0]],
+        ["S", "C", "C", "C", "C"],
+        bonds=[[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]],
+        hyb=[HYB_SP2] * 5,
+        aromatic=[True] * 5,
+        part=[PART_LIGAND] * 5,
+    )
+    assert classify_acceptor(ms_th, 0)[0] == "thiophene_s"
+    assert "thiophene_s" in U.WEAK_ACCEPTORS
+    hb = Handbook.load_or_none()
+    if hb is not None:
+        hit = hb.for_atom(ms_th, 0)
+        assert "thiophene_s" in hit.moiety_ids
+
+    # 3. Buried donor-only NH (like benzimidazole N2) with only a 117-deg
+    # acceptor (< 120 deg) is flagged stranded (no 110-120 deg dead zone).
+    assert U.DHA_MIN == 120.0
+    ang_rad = np.radians(180.0 - 117.0)
+    t = 2.43
+    ox, oy = 1.01 + t * np.cos(ang_rad), t * np.sin(ang_rad)
+    xyz = [[0.0, 0.0, 0.0], [1.01, 0.0, 0.0],
+           [-0.8, 1.1, 0.0], [-0.8, -1.1, 0.0],
+           [ox, oy, 0.0], [ox + 1.4, oy, 0.0]]
+    el = ["N", "H", "C", "C", "O", "C"]
+    part = [PART_LIGAND] * 4 + [PART_RECEPTOR, PART_RECEPTOR]
+    hyb = [HYB_SP2, HYB_SP3, HYB_SP2, HYB_SP2, HYB_SP3, HYB_SP3]
+    arom = [True, False, True, True, False, False]
+    bonds = [[0, 1], [0, 2], [0, 3], [4, 5]]
+    for a in range(-3, 4):
+        for b in range(-3, 4):
+            xyz.append([3.30, a * 1.9, b * 1.9])
+            el.append("C")
+            part.append(PART_RECEPTOR)
+            hyb.append(HYB_SP3)
+            arom.append(False)
+    ms_st = MolSystem(xyz, el, bonds=bonds, hyb=hyb, aromatic=arom, part=part)
+    assert 115.0 < ms_st.angle(0, 1, 4) < 119.0
+    feats = perceive_all(ms_st)
+    unsat = U.find_unsatisfied(ms_st, feats, [])
+    assert any(u.atom == 0 and u.role == "donor" for u in unsat)

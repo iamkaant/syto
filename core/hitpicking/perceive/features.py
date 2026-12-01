@@ -68,7 +68,7 @@ ACCEPTOR_IDS = frozenset({
     "phenol_oh", "alcohol_oh", "furan_o", "ester_o", "ether_o", "water_o",
     "generic_o", "pyridine_n", "nitrile_n", "imine_n", "amine_n_tertiary",
     "amine_n_secondary", "amine_n_primary", "aniline_n", "thiocarbonyl_s",
-    "thioether_s", "thiol_s", "organic_f",
+    "thioether_s", "thiophene_s", "thiol_s", "organic_f",
 }) | AROMATIC_N_IDS
 
 DONOR_IDS = frozenset({
@@ -211,6 +211,8 @@ def classify_acceptor(ms, i: int):
         if len(hv) == 1 and nh == 0 and ms.hyb[i] == HYB_SP2:
             return "thiocarbonyl_s", "C=S; moderate acceptor"
         if len(hv) == 2 and nh == 0:
+            if ms.aromatic[i]:
+                return "thiophene_s", "aromatic ring S; very weak acceptor"
             return "thioether_s", "weak acceptor"
         if nh >= 1:
             return "thiol_s", "weak"
@@ -403,20 +405,23 @@ def _is_guanidinium_n(ms, i):
         if str(ms.element[c]) != "C" or ms.hyb[c] != HYB_SP2:
             continue
         ns = [int(k) for k in ms.heavy_neighbors(c) if str(ms.element[int(k)]) == "N"]
-        if len(ns) >= 3:
+        if len(ns) >= 3 and not _terminal_oxygens(ms, c) and _group_is_protonated(ms, ns):
             return True
     return False
 
 
 def _is_amidinium_n(ms, i):
+    if _is_amide_like(ms, i):
+        return False
     for c in ms.heavy_neighbors(i):
         c = int(c)
         if str(ms.element[c]) != "C" or ms.hyb[c] != HYB_SP2:
             continue
         ns = [int(k) for k in ms.heavy_neighbors(c) if str(ms.element[int(k)]) == "N"]
         if len(ns) == 2 and all(len(ms.heavy_neighbors(x)) <= 2 for x in ns):
-            # exclude amides: a true amidine has no terminal carbonyl O
-            if not _terminal_oxygens(ms, c):
+            # exclude amides and unprotonated heterocycles (e.g. neutral
+            # benzimidazole / imidazole / 2-aminothiazole)
+            if not _terminal_oxygens(ms, c) and _group_is_protonated(ms, ns):
                 return True
     return False
 

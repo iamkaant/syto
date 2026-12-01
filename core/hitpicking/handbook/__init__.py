@@ -382,7 +382,7 @@ class Handbook:
                 for k in ms.heavy_neighbors(c):
                     if str(ms.element[int(k)]) == "N":
                         atoms.add(int(k))     # the amide nitrogen
-        if mset & {"ether_o", "ester_o", "furan_o", "thioether_s"}:
+        if mset & {"ether_o", "ester_o", "furan_o", "thioether_s", "thiophene_s"}:
             atoms.update(heavy)
         if mset & {"nitrile_n"}:
             for c in heavy:
