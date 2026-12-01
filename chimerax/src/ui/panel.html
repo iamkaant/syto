@@ -522,6 +522,13 @@ function renderPose(p) {
   if (!p) { el.innerHTML = '<p class="empty">Nothing analysed yet.</p>'; return; }
   var h = '<div class="card"><div class="row spread"><b>' + esc(p.name) + '</b>'
         + '<span class="pill">' + (p.interactions || []).length + ' shown</span></div>';
+  if (p.rotatable) {
+    var rot = p.rotatable;
+    h += '<div class="tiny muted" data-info="rotatable" style="margin-top:4px">'
+      + rot.total + ' rotatable bond' + (rot.total === 1 ? '' : 's')
+      + (rot.total ? ' &middot; max ' + rot.max_consecutive + ' consecutive' : '')
+      + '</div>';
+  }
   if (p.strain) {
     var sc = p.strain;
     var bad = (sc.clashes || 0) + (sc.internal_clashes || 0);
@@ -542,6 +549,41 @@ function renderPose(p) {
     h += '<div class="flag" style="margin-top:6px">' + esc(w) + '</div>';
   });
   h += '</div>';
+
+  // Rotatable-bond flexibility warning: > 10 total or > 5 consecutive
+  // (excluding double, triple, ring, terminal, amide, ester and similar rigid bonds).
+  if (p.rotatable && p.rotatable.warn) {
+    var rinfo = p.rotatable;
+    var tl = rinfo.total_limit || 10;
+    var cl = rinfo.consecutive_limit || 5;
+    var rparts = [];
+    if (rinfo.warn_total) {
+      rparts.push(rinfo.total + " rotatable bonds (&gt;" + tl + ")");
+    }
+    if (rinfo.warn_consecutive) {
+      rparts.push(rinfo.max_consecutive + " consecutive (&gt;" + cl + ")");
+    }
+    var hlAtoms = (rinfo.warn_consecutive && rinfo.longest_chain && rinfo.longest_chain.length)
+      ? rinfo.longest_chain : (rinfo.atoms || []);
+    var clickAttr = hlAtoms.length
+      ? ' style="cursor:pointer" onclick="hp(\'highlight\',{atoms:\''
+        + hlAtoms.join(",") + '\'})" title="Click to highlight rotatable bonds in 3D"'
+      : '';
+    h += '<div class="card warn tiny" data-warn="rotatable"' + clickAttr + '>'
+      + '<b>High conformational flexibility: ' + rparts.join("; ") + '</b>'
+      + '<div class="muted" style="margin-top:4px">'
+      + 'Flexible ligands pay a larger entropic penalty on binding and are easier '
+      + 'for docking to overfit (excludes ring, terminal, double, triple, amide, '
+      + 'ester and similar rigid bonds).'
+      + (hlAtoms.length ? ' Click to highlight.' : '')
+      + '</div>'
+      + '<div class="ref" style="margin-top:4px">'
+      + 'Veber et al., <i>J. Med. Chem.</i> <b>2002</b>, 45(12), 2615&ndash;2623 '
+      + '(&le;10 rotatable bonds for oral bioavailability). '
+      + '<a href="https://doi.org/10.1021/jm020017n" target="_blank" '
+      + 'onclick="event.stopPropagation()">10.1021/jm020017n</a>'
+      + '</div></div>';
+  }
 
   // Buried donors and acceptors with nothing to pair with. Listed here
   // as well as marked in 3D because the mark says where and this says

@@ -258,6 +258,8 @@ def _pose_dict(res, index):
         }
     if res.unsatisfied is not None:
         out["unsatisfied"] = [u.to_dict() for u in res.unsatisfied]
+    if res.rotatable is not None:
+        out["rotatable"] = res.rotatable.to_dict()
     return out
 
 

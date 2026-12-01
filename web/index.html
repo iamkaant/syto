@@ -353,6 +353,7 @@ function baseSnapshot(hit, scales) {
       warnings: lastResult.warnings, interactions: lastResult.interactions,
       strain: lastResult.strain ? lastResult.strain.counts : null,
       unsatisfied: lastResult.unsatisfied || [],
+      rotatable: lastResult.rotatable || null,
       worst_overlap: lastResult.strain ? lastResult.strain.worst_overlap : null
     } : null,
     hit: hit !== undefined ? hit : lastHit,

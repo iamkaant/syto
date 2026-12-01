@@ -103,7 +103,7 @@ class PoseResult:
 
     def __init__(self, name, interactions, warnings, counts, scores=None,
                  combined=None, n_receptor=0, strain=None,
-                 unsatisfied=None):
+                 unsatisfied=None, rotatable=None):
         self.name = name
         # buried polar atoms with no hydrogen-bond partner; None = not run
         self.unsatisfied = unsatisfied
@@ -114,6 +114,10 @@ class PoseResult:
         self.scores = scores or {}
         self.combined = combined
         self.n_receptor = n_receptor
+        if rotatable is None and combined is not None:
+            from .strain.rotatable import analyze_rotatable_bonds
+            rotatable = analyze_rotatable_bonds(combined)
+        self.rotatable = rotatable
 
     def ligand_index(self, combined_index):
         """Map an index in the combined system back to the ligand's own."""
@@ -132,6 +136,8 @@ class PoseResult:
             d["strain"] = self.strain.to_dict()
         if self.unsatisfied is not None:
             d["unsatisfied"] = [u.to_dict() for u in self.unsatisfied]
+        if self.rotatable is not None:
+            d["rotatable"] = self.rotatable.to_dict()
         return d
 
     def summary(self):

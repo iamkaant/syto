@@ -53,6 +53,8 @@ window.addEventListener("load", function () {
         return p[0] && p[0].scrollHeight - p[0].clientHeight > 2;
       }).map(function (p) { return p[1]; }),
     pose: (document.getElementById("pose") || {}).innerHTML || "",
+    rotInfo: (document.querySelector('#pose [data-info="rotatable"]') || {}).textContent || "",
+    rotWarn: (document.querySelector('#pose [data-warn="rotatable"]') || {}).textContent || "",
     toggles: (document.getElementById("toggles") || {}).innerHTML || "",
     sumNci: (document.getElementById("sum-nci") || {}).textContent || "",
     sumDisplay: (document.getElementById("sum-display") || {}).textContent || "",
@@ -229,7 +231,7 @@ def _options():
     return Options().to_dict()
 
 
-def snapshot(hb, mids, title):
+def snapshot(hb, mids, title, rotatable=None):
     anns = hb.annotations_for(mids)
     wanted = {"pKBHX"} | {a["quantity"] for a in anns
                           if a.get("changes_the_answer")}
@@ -245,6 +247,7 @@ def snapshot(hb, mids, title):
         "pose": {"name": "ZINC000123456789.1",
                  "counts": {"hbond": 3, "salt_bridge": 1},
                  "warnings": [], "interactions": [],
+                 "rotatable": rotatable,
                  "strain": {"clashes": 1}, "worst_overlap": 0.62},
         "torsion_warn_kcal": 3.0,
         "torsions": [
@@ -316,10 +319,20 @@ def main():
     work = tempfile.mkdtemp(prefix="hp-panel-")
     try:
         for name, mids, title, size in cases:
+            rot = ({"total": 12, "max_consecutive": 7, "warn_total": True,
+                    "warn_consecutive": True, "warn": True,
+                    "total_limit": 10, "consecutive_limit": 5,
+                    "longest_chain": [1, 2, 3, 4, 5, 6, 7, 8],
+                    "atoms": [1, 2, 3, 4, 5, 6, 7, 8]}
+                   if name == "cation"
+                   else {"total": 4, "max_consecutive": 3, "warn_total": False,
+                         "warn_consecutive": False, "warn": False,
+                         "total_limit": 10, "consecutive_limit": 5,
+                         "longest_chain": [1, 2, 3, 4], "atoms": [1, 2, 3, 4]})
             page = src.replace("</head>", CATCH, 1).replace("</body>", REPORT, 1)
             page = page.replace('hp("ready");',
                                 "window.hpSetState(%s);"
-                                % json.dumps(snapshot(hb, mids, title)), 1)
+                                % json.dumps(snapshot(hb, mids, title, rot)), 1)
             r = render(chrome, page, work, name, size)
 
             def check(cond, msg):
@@ -375,10 +388,22 @@ def main():
                 check(bool(verdict),
                       "a cationic atom says so where it will be read")
                 check(len(tabs) == 2, "and offers both scales: %s" % tabs)
+                check("12 rotatable bonds" in r["rotInfo"]
+                      and "max 7 consecutive" in r["rotInfo"],
+                      "rotatable-bond count is displayed: %r" % r["rotInfo"])
+                check("12 rotatable bonds (>10)" in r["rotWarn"]
+                      and "7 consecutive (>5)" in r["rotWarn"]
+                      and "Veber et al." in r["rotWarn"]
+                      and "10.1021/jm020017n" in r["rotWarn"],
+                      "rotatable-bond warning card shows limits and Veber citation: %r"
+                      % r["rotWarn"][:120])
             if name == "neutral":
                 check(not verdict,
                       "a neutral atom does not spend a card saying it is neutral")
                 check(not tabs, "and shows no tab bar for a single scale")
+                check("4 rotatable bonds" in r["rotInfo"] and not r["rotWarn"],
+                      "below limits: count shown (%r) and no warning card"
+                      % r["rotInfo"])
 
         failures += check_learn(chrome, work)
     finally:

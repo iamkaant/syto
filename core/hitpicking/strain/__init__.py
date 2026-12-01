@@ -28,7 +28,13 @@ from ..molsys import HYB_SP, HYB_SP2, HYB_SP3
 
 __all__ = ["Clash", "StrainFinding", "atom_radii", "find_clashes", "find_internal_clashes",
            "find_eclipsed_torsions", "find_nonplanar_rings",
-           "find_distorted_amides", "analyze_strain"]
+           "find_distorted_amides", "analyze_strain",
+           "RotatableReport", "ROTATABLE_TOTAL_WARN", "ROTATABLE_CONSECUTIVE_WARN",
+           "strict_rotatable_bonds", "analyze_rotatable_bonds"]
+
+from .rotatable import (RotatableReport, ROTATABLE_TOTAL_WARN,
+                        ROTATABLE_CONSECUTIVE_WARN, strict_rotatable_bonds,
+                        analyze_rotatable_bonds)
 
 # These match chimerax.clashes.settings.defaults exactly, so the parity test
 # is meaningful and so a user comparing the two tools sees the same answer.

@@ -94,6 +94,8 @@ class HandbookTool(HtmlToolInstance):
                 "worst_overlap": (round(r.strain.worst_overlap, 2)
                                   if r.strain is not None else None),
                 "unsatisfied": [u.to_dict() for u in (r.unsatisfied or ())],
+                "rotatable": (r.rotatable.to_dict()
+                              if r.rotatable is not None else None),
             }
             snap["torsions"] = self._torsion_list(st)
             from hitpicking.strain.torsions import QM_WARN_KCAL

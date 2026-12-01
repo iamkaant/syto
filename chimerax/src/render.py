@@ -3,9 +3,11 @@
 Each interaction type gets its own pseudobond group so the user can toggle
 types independently from the Model Panel as well as from our own UI.
 
-Colour encodes TYPE; opacity and radius encode QUALITY. A weak, badly aligned
-hydrogen bond is drawn thin and faint, a textbook one thick and solid, so the
-geometry is readable without opening a panel.
+Colour encodes TYPE; radius and colour saturation encode QUALITY (lines stay
+fully opaque so ChimeraX draws them in the opaque pass and a semi-transparent
+molecular surface cannot hide them). A weak, badly aligned hydrogen bond is
+drawn thin and muted, a textbook one thick and vivid, so the geometry is
+readable without opening a panel.
 """
 
 from __future__ import annotations
@@ -83,7 +85,10 @@ def clear_groups(session, kinds=None):
 
 
 STRANDED_MODEL = "hitpick stranded"
-STRANDED_COLOR = (255, 61, 187, 110)      # the web page's magenta, faint
+# Fully opaque (alpha = 255): it is already an open wireframe mesh, and any
+# alpha < 255 pushes it into ChimeraX's transparent pass where a
+# semi-transparent pocket surface hides it under single-layer transparency.
+STRANDED_COLOR = (255, 61, 187, 255)
 STRANDED_RADIUS = 0.7                     # A; just clear of a stick
 
 
@@ -210,14 +215,23 @@ def set_line_width(session, width):
 
 
 def _quality_style(quality, kind, base=None):
-    """Radius and alpha from the geometric quality."""
+    """Radius and opaque colour from the geometric quality.
+
+    Pseudobonds must keep alpha = 255: under ChimeraX's default single-layer
+    transparency, any pseudobond with alpha < 255 is rendered in the
+    transparent pass and hidden behind a semi-transparent molecular surface.
+    Quality is conveyed by radius and colour saturation instead.
+    """
     q = max(0.0, min(1.0, float(quality)))
     base = DEFAULT_LINE_WIDTH if base is None else base
     # 0.7x at the worst, 1.25x at the best: visible but not a different tool
     radius = base * (0.7 + 0.55 * q)
-    alpha = int(90 + 165 * q)
     r, g, b = TYPE_COLORS.get(kind, (200, 200, 200))
-    return radius, (r, g, b, alpha)
+    sat = 0.55 + 0.45 * q
+    r = int(round(r * sat + 160 * (1.0 - sat)))
+    g = int(round(g * sat + 160 * (1.0 - sat)))
+    b = int(round(b * sat + 160 * (1.0 - sat)))
+    return radius, (r, g, b, 255)
 
 
 def draw_interactions(session, interactions, all_atoms, show_lengths=True,
@@ -246,6 +260,7 @@ def draw_interactions(session, interactions, all_atoms, show_lengths=True,
         name = group_name(kind)
         pbg = session.pb_manager.get_group(name, create=True)
         pbg.dashes = TYPE_DASHES.get(kind, 6)
+        pbg.color = TYPE_COLORS.get(kind, (200, 200, 200)) + (255,)
         for it in items:
             if kind in CENTROID_KINDS:
                 if mset is None:
@@ -654,6 +669,7 @@ def draw_clashes(session, strain, all_atoms, show_overlap=True):
         pbg = session.pb_manager.get_group(group_name(kind), create=True)
         pbg.dashes = TYPE_DASHES.get(kind, 0)
         r, g, b = TYPE_COLORS[kind]
+        pbg.color = (r, g, b, 255)
         for c in items:
             if not (0 <= c.i < len(all_atoms) and 0 <= c.j < len(all_atoms)):
                 continue
@@ -921,6 +937,7 @@ def show_torsion(session, torsion, all_atoms, label=True):
 
     pbg = session.pb_manager.get_group(group_name(TORSION_GROUP), create=True)
     pbg.dashes = 4
+    pbg.color = TORSION_COLOR + (255,)
     _register_attrs(session)
     # the two reference arms; the middle bond is covalent and already drawn
     for a, b, text in ((atoms[0], atoms[1], "1"), (atoms[2], atoms[3], "4")):

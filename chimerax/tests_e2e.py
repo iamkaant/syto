@@ -39,6 +39,11 @@ from chimerax.atomic import PseudobondGroup
 for m in session.models:
     if isinstance(m, PseudobondGroup) and m.name.startswith("hitpick"):
         print("   %-34s %d bonds" % (m.name, m.num_pseudobonds))
+        m._update_graphics()
+        if any(int(pb.color[3]) != 255 for pb in m.pseudobonds) or m.showing_transparent():
+            raise AssertionError(
+                "%s has semi-transparent pseudobonds (hidden behind transparent surfaces)"
+                % m.name)
 
 print("\n--- toggles: hide stacking ---")
 run(session, "hitpick hide pi_stack_parallel pi_stack_tshaped")

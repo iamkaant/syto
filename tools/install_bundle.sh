@@ -47,7 +47,16 @@ echo "==> vendoring the shared core into the bundle"
 "$PYBIN" "$ROOT/tools/vendor_core.py"
 
 BASE_VERSION="$(grep -m1 '^version = ' "$TOML" | sed -E 's/version = "(.*)"/\1/')"
-DEV_VERSION="${BASE_VERSION%%.dev*}.dev$(date +%s)"
+# Bump the patch number before .dev<ts> so PEP 440 sorts the dev build NEWER
+# than an already-published BASE_VERSION (e.g. 0.1.1 < 0.1.2.dev<ts> < 0.1.2);
+# otherwise ChimeraX sees Toolshed 0.1.1 > 0.1.1.dev<ts> and overwrites it.
+NEXT_VERSION="$("$PYBIN" -c '
+import re, sys
+base = re.split(r"\.dev", sys.argv[1])[0]
+m = re.match(r"^(.*?)(\d+)$", base)
+print(f"{m.group(1)}{int(m.group(2)) + 1}" if m else base)
+' "$BASE_VERSION")"
+DEV_VERSION="${NEXT_VERSION}.dev$(date +%s)"
 
 restore_version() {
   if [ -f "$TOML.orig" ]; then

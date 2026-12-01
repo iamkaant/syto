@@ -134,6 +134,25 @@ if found is not None:
     run(session, "hitpick report", log=False)
     check(True, "report runs with stranded atoms present")
 
+    # Interaction pseudobonds and stranded cages must be fully opaque so
+    # ChimeraX draws them in the opaque pass and a semi-transparent surface
+    # does not hide them under single-layer transparency.
+    from chimerax.atomic import PseudobondGroup
+    pbg_models = [m for m in session.models
+                  if isinstance(m, PseudobondGroup)
+                  and m.name.startswith(render.GROUP_PREFIX)]
+    for pbg in pbg_models:
+        pbg._update_graphics()
+    check(bool(pbg_models)
+          and all(all(int(pb.color[3]) == 255 for pb in pbg.pseudobonds)
+                  and not pbg.showing_transparent()
+                  for pbg in pbg_models),
+          "all %d hitpick pseudobond group(s) are fully opaque (visible behind transparent surfaces)"
+          % len(pbg_models))
+    cage_models = [m for m in session.models if m.name == render.STRANDED_MODEL]
+    check(bool(cage_models) and all(not m.showing_transparent() for m in cage_models),
+          "stranded wire cages are fully opaque (visible behind transparent surfaces)")
+
     print("[3] each setting filters its own kind")
     run(session, "hitpick stranded donors true acceptors false", log=False)
     d_only = roles()
