@@ -302,3 +302,6 @@ relative to each scan's own minimum; none were recomputed.
 See `data-src/external/GAPS_AND_CONFLICTS.txt` for what is missing and which
 values disagree.
 
+## Acknowledgements
+
+ - This work was supported in part by complimentary access to Google Antigravity and Gemini 4 Neon to accelerate scientific workflows.
