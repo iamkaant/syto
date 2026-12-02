@@ -64,13 +64,15 @@ something is off, for example &ldquo;D-H&middot;&middot;&middot;A 128&deg;,
 well off linear&rdquo;. Click a row to highlight its atoms.
 </p>
 <p>
-In the graphics window interactions are dashed lines, one colour per type:
-hydrogen bonds, charged hydrogen bonds, salt bridges, &pi;-stacking
-(parallel and T-shaped), cation&ndash;&pi;, halogen bonds, and metal
-coordination. Weak
-C&ndash;H hydrogen bonds and hydrophobic contacts are available but off by
-default. Clashes are red, severe clashes dark red, and clashes within the
-ligand orange.
+In the graphics window interactions are drawn by default as opaque dashed
+lines (so they remain visible behind semi-transparent surfaces), one colour
+per type: hydrogen bonds, charged hydrogen bonds, salt bridges,
+&pi;-stacking (parallel and T-shaped), cation&ndash;&pi;, halogen bonds, and
+metal coordination. Coordinated metal ions are recognised as coordination
+bonds rather than steric clashes. Weak C&ndash;H hydrogen bonds and
+hydrophobic contacts are available but off by default. Clashes are red,
+severe clashes dark red, and clashes within the ligand orange. Carbon-bound
+hydrogens on pocket residues are hidden so the site stays readable.
 </p>
 <p>
 Warning cards appear under the list when there is something to check:
@@ -78,10 +80,17 @@ Warning cards appear under the list when there is something to check:
 <ul>
 <li><b>Clashes</b> &ndash; van der Waals overlaps, worst first.
 <li><b>Stranded H-bond donors / acceptors</b> &ndash; buried N or O atoms
-with no hydrogen-bond partner. Donors are reported by default; acceptors
-are off by default because they are flagged more often and more often
-harmlessly. Each one has a faint magenta wire cage around it in the graphics
-window and a two-line label, &ldquo;stranded&rdquo; over &ldquo;donor&rdquo; or &ldquo;acceptor&rdquo;. Click a row to select the atom.
+with no hydrogen-bond partner (using a 120&deg; D&ndash;H&middot;&middot;&middot;A
+angle cutoff matching H-bond detection) and no direction where a water
+molecule could form a hydrogen bond. Donors are reported by default;
+acceptors are off by default because they are flagged more often and more
+often harmlessly. Each one has an opaque magenta wire cage around it in the
+graphics window and a two-line label, &ldquo;stranded&rdquo; over
+&ldquo;donor&rdquo; or &ldquo;acceptor&rdquo;. Click a row to select the
+atom.
+<li><b>Rotatable bonds</b> &ndash; reports the pose's rotatable-bond count
+and warns when the ligand has more than 10 rotatable bonds in total or more
+than 5 consecutive rotatable bonds (Veber <i>et al.</i>, 2002).
 <li><b>Torsions worth a look</b> &ndash; see <a href="#torsions">below</a>.
 </ul>
 
@@ -89,17 +98,53 @@ window and a two-line label, &ldquo;stranded&rdquo; over &ldquo;donor&rdquo; or 
 <p class="nav">[<a href="#top">back to top</a>]</p>
 <h3>Panel controls</h3>
 <p>
-<b>Interactions shown</b> has one checkbox per interaction type.
-<b>Display</b> holds the rest: distance and angle labels, the literature
-limits in the labels, clashes, the two stranded-atom settings, the line
-width, and the basicity plot. Every control has a
-<a href="../commands/hitpick.html"><b>hitpick</b></a> command equivalent,
-listed on the command page.
+At the top of the panel, <b>Analyse pose</b> runs
+<a href="../commands/hitpick.html#analyze"><b>hitpick analyze</b></a> on the
+currently displayed pose and <b>Re-read receptor</b> re-runs
+<a href="../commands/hitpick.html#setup"><b>hitpick setup</b></a> (useful
+after modifying or switching the receptor model).
 </p>
+<p>
+Two collapsible sections sit below <b>Current pose</b> (their open/closed
+state is remembered between sessions, and their headings summarise what is
+currently enabled):
+</p>
+<ul>
+<li><b>Interactions shown</b> &ndash; one checkbox per interaction type
+(<a href="../commands/hitpick.html#show"><b>hitpick show</b></a> /
+<a href="../commands/hitpick.html#hide"><b>hide</b></a>).
+<li><b>Display</b> &ndash; checkboxes for:
+  <b>Lengths on interactions</b>
+  (<a href="../commands/hitpick.html#lengths"><b>lengths</b></a>),
+  <b>Angles on interactions</b>
+  (<a href="../commands/hitpick.html#angles"><b>angles</b></a>),
+  <b>Show the limits in the labels</b>
+  (<a href="../commands/hitpick.html#limits"><b>limits</b></a>),
+  <b>Clashes and strain</b>
+  (<a href="../commands/hitpick.html#clashes"><b>clashes</b></a>),
+  <b>Basicity scale plots</b>
+  (<a href="../commands/hitpick.html#scaleplot"><b>scaleplot</b></a>),
+  <b>Detail in the hover balloon</b>
+  (<a href="../commands/hitpick.html#hover"><b>hover</b></a>),
+  <b>Explain an atom when it is selected</b>
+  (<a href="../commands/hitpick.html#autoexplain"><b>autoexplain</b></a>),
+  <b>Highlight stranded H-bond donors</b> and
+  <b>Highlight stranded H-bond acceptors</b>
+  (<a href="../commands/hitpick.html#stranded"><b>stranded</b></a>),
+  and <b>Show the residues being contacted</b>
+  (<a href="../commands/hitpick.html#reveal"><b>reveal</b></a>).
+  Below the checkboxes are the <b>Line width</b> slider
+  (<a href="../commands/hitpick.html#width"><b>width</b></a>), the
+  within-limits / off-ideal / edge colour legend, and buttons to
+  <b>Label pK<sub>BHX</sub></b>, <b>Label pK<sub>BH+</sub></b>, or
+  <b>Clear labels</b> on ligand atoms in 3D
+  (<a href="../commands/hitpick.html#labels"><b>labels</b></a>).
+</ul>
 <p>
 When docked at the side the panel is one column. Detach it with
 <a href="../commands/hitpick.html#panel"><b>hitpick panel</b></a> and
-widen it to get two columns.
+widen it to get two columns (pose &amp; controls on the left; clicked-atom
+handbook entries, basicity scale and torsion profile on the right).
 </p>
 
 <a name="click"></a>
@@ -163,7 +208,10 @@ limits (quality &ge; 0.55)</td></tr>
 <tr><td>HP Clash</td><td>worst overlap, in &Aring;</td></tr>
 </table>
 <p>
-Sort on <b>HP Good</b>, but read it next to <b>HP Clash</b>.
+Sort on <b>HP Good</b>, but read it next to <b>HP Clash</b>. When an
+active-learning model is trained or loaded, three more columns are added
+(<b>HP Pred</b>, <b>HP Pred Rank</b>, <b>HP Uncert</b>) &ndash; see
+<a href="syto_learn.html#viewdock"><b>Hit Picking Learn</b></a>.
 </p>
 
 <hr>

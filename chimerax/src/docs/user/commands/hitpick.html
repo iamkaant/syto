@@ -69,7 +69,7 @@ Analyse one docked pose and draw its interactions. Without an argument the displ
 <blockquote>
 <b>hitpick report</b>
 <br>
-Write a text listing of the current pose to the Log: each interaction with its geometry, quality and flags, then clashes, strained torsions and stranded H-bond donors/acceptors.
+Write a text listing of the current pose to the Log: each interaction with its geometry, quality and flags, then clashes, rotatable-bond count/warnings, strained torsions and stranded H-bond donors/acceptors.
 </blockquote>
 
 <a name="clear"></a>
@@ -129,7 +129,7 @@ Draw or hide van der Waals clashes: red for a clash, dark red for a severe one, 
 <blockquote>
 <b>hitpick stranded &nbsp;[&nbsp;<b>donors</b>&nbsp;<b>true</b>&nbsp;|&nbsp;<b>false</b>&nbsp;]&nbsp;[&nbsp;<b>acceptors</b>&nbsp;<b>true</b>&nbsp;|&nbsp;<b>false</b>&nbsp;]</b>
 <br>
-Choose which stranded hydrogen-bond atoms are highlighted. A stranded atom is a buried N or O donor or acceptor with no hydrogen-bond partner. Donors are on by default; acceptors are off because they are flagged more often and more often harmlessly. Each highlighted atom gets a faint magenta wire cage, a two-line label and a row in the panel. The pose is analysed again.
+Choose which stranded hydrogen-bond atoms are highlighted. A stranded atom is a buried N or O donor or acceptor with no hydrogen-bond partner (using a 120&deg; D&ndash;H&middot;&middot;&middot;A angle cutoff) and no open direction where a water could form a hydrogen bond. Donors are on by default; acceptors are off because they are flagged more often and more often harmlessly. Each highlighted atom gets an opaque magenta wire cage, a two-line label and a row in the panel. The pose is analysed again.
 </blockquote>
 
 <a name="reveal"></a>
@@ -250,7 +250,7 @@ Grade a pose (default: the displayed one). The grade is also written to ViewDock
 <blockquote>
 <b>hitpick learn train &nbsp;[&nbsp;<i>epochs</i>&nbsp;]&nbsp;[&nbsp;<b>wait</b>&nbsp;<b>true</b>&nbsp;|&nbsp;<b>false</b>&nbsp;]</b>
 <br>
-Train the model on the grades given so far (default 120 epochs). Runs in the background unless <b>wait true</b>.
+Train the model on the grades given so far (default 120 epochs, with grade-stratified early stopping). Runs in the background unless <b>wait true</b>. When a model loaded with <b>hitpick learn load</b> came from another library whose poses are not present here, this automatically fine-tunes from the loaded weights (L2-SP anchored) instead of retraining from scratch.
 </blockquote>
 
 <a name="learn-next"></a>
@@ -306,7 +306,7 @@ Save the grades and the model to a JSON file.
 <blockquote>
 <b>hitpick learn load &nbsp;<i>path</i></b>
 <br>
-Load grades and a model saved with <b>hitpick learn save</b>.
+Load grades and a model saved with <b>hitpick learn save</b>. If poses are already analysed, the loaded model scores them and updates ViewDock immediately; subsequent <b>hitpick learn train</b> calls fine-tune from the loaded weights when transferring to a new library.
 </blockquote>
 
 <a name="learn-cancel"></a>
