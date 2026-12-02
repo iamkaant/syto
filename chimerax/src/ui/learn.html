@@ -238,9 +238,19 @@ window.hpLearnState = function (s) {
       + 'return false">undo</a></span>';
   }
   if (!st.can_train && !st.ready) info += "<br>" + esc(st.why_not || "");
-  else if (st.ready) info += "<br>trained on " + st.trained_on + " graded pose(s)";
+  else if (st.ready) {
+    info += "<br>" + (st.train_mode === "fine-tuned" ? "fine-tuned" : "trained")
+      + " on " + st.trained_on + " graded pose(s)";
+    if (st.will_fine_tune && st.can_train) {
+      info += " &middot; fine-tunes loaded model";
+    }
+  }
   document.getElementById("modelinfo").innerHTML = info;
-  document.getElementById("trainbtn").disabled = !st.can_train || !!s.running;
+  var tbtn = document.getElementById("trainbtn");
+  if (tbtn) {
+    tbtn.textContent = st.will_fine_tune ? "Fine-tune" : "Train";
+    tbtn.disabled = !st.can_train || !!s.running;
+  }
   document.getElementById("curve").innerHTML = renderCurve(s.curve);
 
   renderTerms(s);

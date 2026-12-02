@@ -37,6 +37,17 @@ PREDICTION = "prediction"       # simply the best predicted, for review
 
 DEFAULT_GRADES = ("bad", "maybe", "good")
 
+# Minimum standard deviation applied to live binary/sparse fingerprint columns
+# (`interactions` and `ligand`) during standardisation. Without a floor, a
+# 1-in-N singleton bit has sd ~= 1/sqrt(N) and scales to +sqrt(N-1) (e.g.
+# +22 sigma at N=500, >60 sigma after block-variance balancing), letting rare
+# noise bits dominate common interaction and scaffold features as the graded
+# set grows. 0.30 corresponds to a Bernoulli bit at ~10% prevalence
+# (sqrt(0.1 * 0.9) = 0.30), so common bits keep full unit variance while rare
+# bits are smoothly damped rather than amplified.
+FP_SD_FLOOR = 0.30
+_SPARSE_FP_BLOCKS = frozenset(("interactions", "ligand"))
+
 
 def _numeric(scores):
     """Only the plain numbers; names, SMILES and flags are not features."""
@@ -120,6 +131,15 @@ class Learner:
                        "weight_decay": weight_decay, "seed": seed}
         self.trained_on = 0
         self.history = []
+        self.last_train_mode = None
+        # Loaded pre-trained model snapshot, kept immutable so repeated Train
+        # clicks on a new library fine-tune cleanly from the loaded prior
+        # instead of either wiping it or drifting on double-counted grades.
+        self._prior_committee = None
+        self._prior_mean = None
+        self._prior_scale = None
+        self._prior_trained_on = 0
+        self._prior_grade_keys = frozenset()
         # Per-column standardisation, fitted on the graded set. Without it
         # the ligand fingerprint block carries roughly eighteen times the
         # total magnitude of the descriptor block, so the clash count and
@@ -171,7 +191,12 @@ class Learner:
         self.committee = None
         self.history = []
         self.trained_on = 0
+        self.last_train_mode = None
         self._mean = self._scale = None
+        self._prior_committee = None
+        self._prior_mean = self._prior_scale = None
+        self._prior_trained_on = 0
+        self._prior_grade_keys = frozenset()
         return n
 
     def observed_scores(self):
@@ -190,9 +215,30 @@ class Learner:
 
     # --------------------------------------------------------- training
 
+    def _should_fine_tune(self):
+        """True when a loaded pre-trained model carries poses not in `features`.
+
+        If a user saves a model trained on session A (e.g. 500 poses), loads it
+        into session B (where those 500 feature vectors are absent), grades 10
+        new poses, and clicks Train, retraining from scratch would discard the
+        500-pose prior and overfit on 10 poses. Fine-tuning from the loaded
+        prior keeps the 500-pose knowledge while adapting to the new grades.
+        """
+        if (self._prior_committee is None or self._prior_mean is None
+                or self._prior_scale is None):
+            return False
+        matched_prior = sum(1 for k in self._prior_grade_keys
+                            if k in self.features)
+        return self._prior_trained_on > matched_prior
+
     def can_train(self, minimum=8):
         """Enough grades, and more than one distinct grade among them."""
         keys = [k for k in self.grades.keys() if k in self.features]
+        if self._should_fine_tune():
+            if len(keys) < 1:
+                return False, ("grade at least 1 analysed pose to fine-tune "
+                               "the loaded model")
+            return True, ""
         if len(keys) < minimum:
             return False, ("%d graded pose(s); at least %d are needed"
                            % (len(keys), minimum))
@@ -206,11 +252,20 @@ class Learner:
 
     def _compute_scaler(self, X):
         mean = X.mean(axis=0)
-        sd = X.std(axis=0)
-        live = sd > 1e-8
+        raw_sd = X.std(axis=0)
+        live = raw_sd > 1e-8
+        sd = raw_sd.copy()
         # a constant column carries no information; leaving its scale at 1
         # keeps it at zero after centring rather than exploding it
         sd[~live] = 1.0
+
+        # Floor sd on the sparse fingerprint blocks so rare 1-in-N bits do not
+        # explode in magnitude as N grows while descriptors stay exact z-scores.
+        for name, lo, hi in BLOCKS:
+            if name in _SPARSE_FP_BLOCKS:
+                mask = live[lo:hi]
+                if mask.any():
+                    sd[lo:hi][mask] = np.maximum(sd[lo:hi][mask], FP_SD_FLOOR)
 
         # Then weight whole blocks against one another. Per-column
         # standardisation alone gave the ligand fingerprint about 90% of
@@ -221,19 +276,24 @@ class Learner:
         # differ only outside the ligand block, were nearly identical to
         # it.
         #
-        # Each block is scaled to carry the same total variance. The
-        # weights are folded into _scale, so predict(), state() and
+        # Each block is scaled to carry the same total post-floor variance.
+        # The weights are folded into _scale, so predict(), state() and
         # from_state() need no changes and an old model stays readable.
-        counts = [(lo, hi, int(live[lo:hi].sum())) for _, lo, hi in BLOCKS]
-        present = [n for _, _, n in counts if n]
+        block_vars = []
+        for _, lo, hi in BLOCKS:
+            mask = live[lo:hi]
+            bv = (float(((raw_sd[lo:hi][mask] / sd[lo:hi][mask]) ** 2).sum())
+                  if mask.any() else 0.0)
+            block_vars.append((lo, hi, bv))
+        present = [bv for _, _, bv in block_vars if bv > 0]
         if present:
             # keep the overall magnitude where it was, so the learning
             # rate still means what it meant
             total = float(sum(present))
             share = total / len(present)
-            for lo, hi, n in counts:
-                if n:
-                    sd[lo:hi] = sd[lo:hi] * np.sqrt(n / share)
+            for lo, hi, bv in block_vars:
+                if bv > 0:
+                    sd[lo:hi] = sd[lo:hi] * np.sqrt(bv / share)
         return mean, sd
 
     def _fit_scaler(self, X):
@@ -270,7 +330,44 @@ class Learner:
     DEFAULT_BATCH = 128
 
     def train(self, epochs=100, batch_size=DEFAULT_BATCH, patience=20,
-              minimum=8, cancel_check=None):
+              minimum=8, cancel_check=None, fine_tune=None):
+        use_ft = self._should_fine_tune() if fine_tune is None else bool(fine_tune)
+        if use_ft:
+            base_state = self._prior_committee
+            mean = self._prior_mean
+            scale = self._prior_scale
+            base_n = self._prior_trained_on
+            if base_state is None and self.committee is not None:
+                base_state = self.committee.state()
+                mean, scale = self._mean, self._scale
+                base_n = self.trained_on
+            if base_state is None or mean is None or scale is None:
+                use_ft = False
+
+        if use_ft:
+            keys = [k for k in self.grades.keys() if k in self.features]
+            if not keys:
+                raise ValueError("grade at least 1 analysed pose to fine-tune "
+                                 "the loaded model")
+            X_raw = np.stack([self.features[k] for k in keys])
+            X = (X_raw - mean) / scale
+            Y = ordinal_targets([self.grades.rank(k) for k in keys],
+                                len(self.options))
+            committee = Committee.from_state(base_state)
+            committee.fine_tune(
+                X, Y, epochs=min(int(epochs), 30),
+                batch_size=min(int(batch_size), len(keys)),
+                patience=min(int(patience), 10),
+                cancel_check=cancel_check,
+            )
+            self._mean, self._scale = mean.copy(), scale.copy()
+            self.committee = committee
+            new_keys = [k for k in keys if k not in self._prior_grade_keys]
+            self.trained_on = base_n + len(new_keys)
+            self.history = committee.history
+            self.last_train_mode = "fine-tuned"
+            return self
+
         ok, why = self.can_train(minimum)
         if not ok:
             raise ValueError(why)
@@ -294,6 +391,7 @@ class Learner:
         self.committee = committee
         self.trained_on = len(keys)
         self.history = committee.history
+        self.last_train_mode = "trained"
         return self
 
     # ------------------------------------------------------- prediction
@@ -404,4 +502,10 @@ class Learner:
         if st.get("committee"):
             lr.committee = Committee.from_state(st["committee"])
         lr.trained_on = st.get("trained_on", 0)
+        if lr.committee is not None and lr._mean is not None and lr._scale is not None:
+            lr._prior_committee = lr.committee.state()
+            lr._prior_mean = lr._mean.copy()
+            lr._prior_scale = lr._scale.copy()
+            lr._prior_trained_on = int(lr.trained_on or 0)
+            lr._prior_grade_keys = frozenset(lr.grades.keys())
         return lr

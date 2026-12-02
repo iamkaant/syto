@@ -1297,8 +1297,9 @@ def hitpick_learn_train(session, epochs=120, wait=False):
     t0 = time.time()
 
     def work(j):
-        j.report(0, epochs, "training on %d graded pose(s)"
-                 % ls.learner.n_graded)
+        verb = ("fine-tuning loaded model on" if ls.learner._should_fine_tune()
+                else "training on")
+        j.report(0, epochs, "%s %d graded pose(s)" % (verb, ls.learner.n_graded))
         ls.learner.train(epochs=epochs, cancel_check=j.checkpoint)
         return True
 
@@ -1311,11 +1312,19 @@ def hitpick_learn_train(session, epochs=120, wait=False):
             session.logger.info("hitpick learn: training cancelled")
         else:
             d = learn.describe(session)
-            session.logger.info(
-                "hitpick learn: trained on %d graded pose(s) in %.1fs  (%s)"
-                % (d["trained_on"], time.time() - t0,
-                   ", ".join("%s %d" % (g, n)
-                             for g, n in d["grades"].items())))
+            if d.get("train_mode") == "fine-tuned":
+                session.logger.info(
+                    "hitpick learn: fine-tuned loaded model on %d pose(s) "
+                    "(%d total) in %.1fs  (%s)"
+                    % (d["graded"], d["trained_on"], time.time() - t0,
+                       ", ".join("%s %d" % (g, n)
+                                 for g, n in d["grades"].items())))
+            else:
+                session.logger.info(
+                    "hitpick learn: trained on %d graded pose(s) in %.1fs  (%s)"
+                    % (d["trained_on"], time.time() - t0,
+                       ", ".join("%s %d" % (g, n)
+                                 for g, n in d["grades"].items())))
             # Push the predictions straight into ViewDock: a model whose
             # output you cannot sort is of little use at a party.
             written, why = learn.apply_predictions(session)
@@ -1611,6 +1620,13 @@ def hitpick_learn_load(session, path):
     except (ValueError, OSError, json.JSONDecodeError) as e:
         raise UserError(str(e))
     session.logger.info("hitpick learn: loaded %s" % path)
+    ls = learn.state(session)
+    if ls.learner.committee is not None and ls.learner.features:
+        written, _why = learn.apply_predictions(session)
+        if written:
+            session.logger.info(
+                "   %d pose(s) scored in ViewDock with the loaded model"
+                % written)
     _refresh_learn_panel(session)
     return hitpick_learn_status(session)
 

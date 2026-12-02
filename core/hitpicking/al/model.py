@@ -152,22 +152,34 @@ class MLP:
                 delta = delta * (cache["pre"][k - 1] > 0)
         return gW, gb
 
-    def step(self, gW, gb, beta1=0.9, beta2=0.999, eps=1e-8):
-        """One Adam update, with decoupled weight decay (AdamW)."""
+    def step(self, gW, gb, beta1=0.9, beta2=0.999, eps=1e-8,
+             anchor=None, anchor_decay=0.0):
+        """One Adam update, with decoupled weight decay (AdamW).
+
+        When ``anchor=(W0, b0)`` is supplied (fine-tuning a pre-trained model),
+        weight decay pulls weights toward ``(W0, b0)`` instead of zero
+        (L2-SP regularisation), preserving prior knowledge in directions the
+        new grades do not constrain.
+        """
         self.t += 1
         for k in range(len(self.W)):
             self.mW[k] = beta1 * self.mW[k] + (1 - beta1) * gW[k]
             self.vW[k] = beta2 * self.vW[k] + (1 - beta2) * (gW[k] ** 2)
             mhat = self.mW[k] / (1 - beta1 ** self.t)
             vhat = self.vW[k] / (1 - beta2 ** self.t)
-            self.W[k] -= self.lr * (mhat / (np.sqrt(vhat) + eps)
-                                    + self.weight_decay * self.W[k])
+            if anchor is not None:
+                reg_w = anchor_decay * (self.W[k] - anchor[0][k])
+            else:
+                reg_w = self.weight_decay * self.W[k]
+            self.W[k] -= self.lr * (mhat / (np.sqrt(vhat) + eps) + reg_w)
 
             self.mb[k] = beta1 * self.mb[k] + (1 - beta1) * gb[k]
             self.vb[k] = beta2 * self.vb[k] + (1 - beta2) * (gb[k] ** 2)
             mhat = self.mb[k] / (1 - beta1 ** self.t)
             vhat = self.vb[k] / (1 - beta2 ** self.t)
-            self.b[k] -= self.lr * mhat / (np.sqrt(vhat) + eps)
+            reg_b = (anchor_decay * (self.b[k] - anchor[1][k])
+                     if anchor is not None else 0.0)
+            self.b[k] -= self.lr * (mhat / (np.sqrt(vhat) + eps) + reg_b)
 
     # ---------------------------------------------------------- fitting
 
@@ -176,7 +188,7 @@ class MLP:
         Y = np.asarray(Y, dtype=np.float64)
         return float(-np.mean(Y * np.log(P) + (1 - Y) * np.log(1 - P)))
 
-    def train_epoch(self, X, Y, batch_size=32):
+    def train_epoch(self, X, Y, batch_size=32, anchor=None, anchor_decay=0.0):
         X = np.asarray(X, dtype=np.float64)
         Y = np.asarray(Y, dtype=np.float64)
         order = self.rng.permutation(len(X))
@@ -187,7 +199,7 @@ class MLP:
                 continue
             P, cache = self.forward(X[idx], train=True)
             gW, gb = self.backward(cache, Y[idx])
-            self.step(gW, gb)
+            self.step(gW, gb, anchor=anchor, anchor_decay=anchor_decay)
             total += self.loss(P, Y[idx]) * len(idx)
             seen += len(idx)
         return total / max(seen, 1)
@@ -219,6 +231,53 @@ def _sigmoid(z):
     e = np.exp(z[~pos])
     out[~pos] = e / (1.0 + e)
     return out
+
+
+def _stratified_val_split(Y, val_fraction, rng, min_val=1):
+    """Hold out a class-stratified validation split from ordinal targets `Y`.
+
+    For thermometer-encoded targets, ``round(Y.sum(axis=1))`` uniquely recovers
+    each grade rank. Stratifying ensures minority classes (e.g. a small number
+    of ``good`` poses inside a mostly ``bad`` late-party set) are represented
+    in every committee member's early-stopping validation set instead of being
+    dropped by chance.
+    """
+    Y = np.asarray(Y, dtype=np.float64)
+    n = len(Y)
+    cut = min(n - 1, max(int(min_val), int(round(n * float(val_fraction)))))
+    strata = np.rint(Y.sum(axis=1)).astype(int) if Y.ndim > 1 else np.rint(Y).astype(int)
+    uniq = sorted(set(int(s) for s in strata))
+    if len(uniq) <= 1 or len(uniq) > max(1, n // 3):
+        perm = rng.permutation(n)
+        return perm[:cut], perm[cut:]
+
+    val_parts, pool_parts = [], []
+    for s in uniq:
+        idx = rng.permutation(np.flatnonzero(strata == s))
+        if len(idx) >= 2:
+            k = min(len(idx) - 1, max(1, int(round(len(idx) * float(val_fraction)))))
+            val_parts.append(idx[:k])
+            pool_parts.append(idx[k:])
+        else:
+            # Never steal the sole example of a class out of training.
+            pool_parts.append(idx)
+
+    if not val_parts:
+        perm = rng.permutation(n)
+        return perm[:cut], perm[cut:]
+
+    # Top up validation if rounding left fewer than min_val examples.
+    val_len = sum(len(p) for p in val_parts)
+    while val_len < min_val:
+        candidates = [(len(p), i) for i, p in enumerate(pool_parts) if len(p) >= 2]
+        if not candidates:
+            break
+        _, best_i = max(candidates)
+        val_parts.append(pool_parts[best_i][:1])
+        pool_parts[best_i] = pool_parts[best_i][1:]
+        val_len += 1
+
+    return np.concatenate(val_parts), np.concatenate(pool_parts)
 
 
 # ------------------------------------------------------------ committee
@@ -259,19 +318,16 @@ class Committee:
             if self.data_split == "disjoint":
                 idx = disjoint_splits[k]
                 xi, yi = X[idx], Y[idx]
-                if use_val:
-                    cut = max(1, int(len(xi) * val_fraction))
-                    perm = self.rng.permutation(len(xi))
-                    vi, ti = perm[:cut], perm[cut:]
+                if use_val and len(xi) >= 4:
+                    vi, ti = _stratified_val_split(yi, val_fraction, self.rng)
                     xv, yv, xt, yt = xi[vi], yi[vi], xi[ti], yi[ti]
                 else:
                     xt, yt, xv, yv = xi, yi, None, None
             elif use_val:
-                # Hold out validation indices BEFORE bootstrap resampling so
-                # duplicates from the bootstrap never leak into validation.
-                cut = max(1, int(n * val_fraction))
-                perm = self.rng.permutation(n)
-                vi, pool = perm[:cut], perm[cut:]
+                # Hold out stratified validation indices BEFORE bootstrap
+                # resampling so duplicates from the bootstrap never leak into
+                # validation and minority grades stay represented.
+                vi, pool = _stratified_val_split(Y, val_fraction, self.rng)
                 boot = pool[self.rng.integers(0, len(pool), size=len(pool))]
                 xt, yt, xv, yv = X[boot], Y[boot], X[vi], Y[vi]
             else:
@@ -299,6 +355,82 @@ class Committee:
                 restored = MLP.from_state(best_state)
                 m.W, m.b = restored.W, restored.b
             self.history.append(curve)
+        return self
+
+    def fine_tune(self, X, Y, epochs=30, batch_size=32, lr_scale=0.2,
+                  anchor_decay=0.1, val_fraction=0.15, patience=10,
+                  cancel_check=None):
+        """Continue training an already-trained committee on new grades.
+
+        Uses a lower learning rate and L2-SP anchoring toward each member's
+        pre-trained weights so the model adapts to new compounds without
+        catastrophic forgetting of the saved prior.
+        """
+        X = np.asarray(X, dtype=np.float64)
+        Y = np.asarray(Y, dtype=np.float64)
+        n = len(X)
+        if n < 1:
+            raise ValueError("need at least 1 graded pose to fine-tune")
+
+        # Scale epochs down for tiny batches so a handful of new grades nudge
+        # the pre-trained model gently instead of overfitting it.
+        ft_epochs = max(1, min(int(epochs), max(8, n * 2)))
+        use_val = n >= 16 and val_fraction > 0
+        self.history = []
+
+        for k, m in enumerate(self.members):
+            if cancel_check is not None:
+                cancel_check()
+            anchor = ([w.copy() for w in m.W], [b.copy() for b in m.b])
+            orig_lr = m.lr
+            m.lr = orig_lr * float(lr_scale)
+            m._reset_adam()
+            try:
+                if use_val:
+                    vi, pool = _stratified_val_split(
+                        Y, val_fraction, self.rng, min_val=2)
+                    boot = pool[self.rng.integers(0, len(pool), size=len(pool))]
+                    xt, yt, xv, yv = X[boot], Y[boot], X[vi], Y[vi]
+                elif n >= 12:
+                    idx = self.rng.integers(0, n, size=n)
+                    xt, yt, xv, yv = X[idx], Y[idx], None, None
+                else:
+                    # Keep every example when n is very small so a bootstrap
+                    # draw never drops the only positive/negative examples.
+                    xt, yt, xv, yv = X, Y, None, None
+
+                # Start early-stopping from the pre-trained baseline so
+                # fine-tuning never regresses validation loss below the prior.
+                if xv is not None:
+                    best = m.loss(m.predict(xv), yv)
+                    best_state = m.state()
+                else:
+                    best, best_state = np.inf, None
+                waited = 0
+                curve = []
+                for ep in range(ft_epochs):
+                    if cancel_check is not None:
+                        cancel_check()
+                    tr = m.train_epoch(xt, yt, batch_size,
+                                       anchor=anchor,
+                                       anchor_decay=anchor_decay)
+                    if xv is None:
+                        curve.append((tr, None))
+                        continue
+                    vl = m.loss(m.predict(xv), yv)
+                    curve.append((tr, vl))
+                    if vl < best - 1e-6:
+                        best, best_state, waited = vl, m.state(), 0
+                    else:
+                        waited += 1
+                        if waited >= patience:
+                            break
+                if best_state is not None:
+                    restored = MLP.from_state(best_state)
+                    m.W, m.b = restored.W, restored.b
+                self.history.append(curve)
+            finally:
+                m.lr = orig_lr
         return self
 
     def predict(self, X):

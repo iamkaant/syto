@@ -521,11 +521,14 @@ $("loadfile").onchange = async () => {
 };
 $("train").onclick = async () => {
   $("train").disabled = true;
-  say("training&hellip;");
+  say(alState.will_fine_tune ? "fine-tuning&hellip;" : "training&hellip;");
   try {
     const r = await bridge.call("train", {epochs: 100});
     if (!r.trained) { say(esc(r.why_not), true); }
-    else {
+    else if (r.train_mode === "fine-tuned") {
+      say("fine-tuned loaded model (" + r.trained_on + " total) in "
+          + r.seconds + " s");
+    } else {
       say("trained on " + r.trained_on + " graded pose(s) in "
           + r.seconds + " s");
     }
@@ -1027,6 +1030,7 @@ async function refreshAl() {
         + "<span style='color:#8ad6a0'>good " + (g.good || 0) + "</span>"
         + "</span>" : "")
     + (alState.can_train ? "" : "<br>" + esc(alState.why_not || ""));
+  $("train").textContent = alState.will_fine_tune ? "Fine-tune" : "Train";
   $("train").disabled = !alState.can_train;
   setGradeButtons(gradeOf(current));
   $("gradestate").innerHTML = gradeState(current);

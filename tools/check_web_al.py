@@ -175,16 +175,16 @@ async function until(fn, ms, what) {
     out.restored = back.restored;
     out.unmatched = back.unmatched;
 
-    // Loading a party brings back grades and the model but NOT the
-    // feature vectors - they are reproducible in seconds and would make
-    // the file enormous. So predictions are unavailable until the poses
-    // are analysed again, and the export has to say so by leaving the
-    // column empty rather than inventing a score.
+    // Loading a party into a session whose poses are already analysed
+    // preserves the already-computed feature vectors (matching ChimeraX
+    // learn.load), so the loaded model can score and fine-tune immediately.
     var afterLoad = await w.HP.bridge.call("exportRows", {});
     out.scoredAfterLoad = afterLoad.rows.filter(function (r) {
       return r.predicted !== ""; }).length;
 
-    // a party from a different file must not pretend to fit
+    // a party from a different file must not pretend to fit its grades,
+    // and training after grading a new pose must fine-tune the loaded model
+    // rather than wiping it and training from scratch.
     var alien = JSON.parse(JSON.stringify(party));
     alien.human_grades = {"999|NOT_IN_THIS_FILE": "good"};
     alien.grades = {"999|NOT_IN_THIS_FILE": 2};
@@ -192,6 +192,11 @@ async function until(fn, ms, what) {
                                      {text: JSON.stringify(alien)});
     out.alienRestored = bad.restored;
     out.alienUnmatched = bad.unmatched;
+    out.alienWillFineTune = !!bad.will_fine_tune;
+    await w.HP.bridge.call("grade", {index: 0, value: "good"});
+    var ft = await w.HP.bridge.call("train", {epochs: 20});
+    out.ftMode = ft.train_mode;
+    out.ftTrainedOn = ft.trained_on;
     out.ok = true;
   } catch (e) {
     out.error = String((e && e.stack) || e);
@@ -283,10 +288,10 @@ def main():
           "and the pose list marks what you graded: %r"
           % got.get("poseOptionHasMark"), f)
 
-    check(got["scoredAfterLoad"] == 0,
-          "after loading a party the score column is empty until the poses "
-          "are analysed again, rather than carrying an invented number "
-          "(%d scored)" % got["scoredAfterLoad"], f)
+    check(got["scoredAfterLoad"] == got["poses"],
+          "after loading a party over already-analysed poses, the loaded "
+          "model scores all %d pose(s) immediately (%d scored)"
+          % (got["poses"], got["scoredAfterLoad"]), f)
     check(got["csvGraded"] == 11 and got["csvScored"] == got["poses"]
           and got["csvAnalysed"] == got["poses"],
           "the results CSV carries %d grade(s), %d prediction(s) and %d "
@@ -302,6 +307,12 @@ def main():
     check(got["alienRestored"] == 0 and got["alienUnmatched"] == 1,
           "a grade for a pose not in this file is reported, not applied "
           "to whatever is at that index", f)
+    check(got.get("alienWillFineTune") is True
+          and got.get("ftMode") == "fine-tuned"
+          and got.get("ftTrainedOn") == 12,
+          "training after loading a model from another file fine-tunes it "
+          "(mode=%r, trained_on=%s)"
+          % (got.get("ftMode"), got.get("ftTrainedOn")), f)
 
     print()
     if f:

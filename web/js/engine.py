@@ -507,13 +507,24 @@ def load_party(text):
     opinions in silence is worse than one that refuses to load.
     """
     from hitpicking.al import DEFAULT_GRADES, Learner
+    from hitpicking.al.features import SCORE_SLICE, score_block
     data = json.loads(text) if isinstance(text, str) else dict(text)
     human = dict(data.get("human_grades") or {})
+    prev = _STATE.get("learner")
     if data.get("feature_version") is None and not data.get("committee"):
         # grades only, saved before anything was analysed (legacy format)
-        lr = _STATE.get("learner")
+        lr = prev
     else:
         lr = Learner.from_state(data)
+        # Preserve already-collected pose features so loading a model after
+        # "Analyse all poses" lets you predict and fine-tune immediately.
+        if prev is not None and prev.features:
+            for k, vec in prev.features.items():
+                sc = prev.scores.get(k)
+                v = vec.copy()
+                if prev.score_terms != lr.score_terms:
+                    v[SCORE_SLICE] = score_block(sc, lr.score_terms)
+                lr.add_features(k, v, scores=sc)
         _STATE["learner"] = lr
     opts = list(lr.grades.options) if lr is not None else list(
         data.get("options") or DEFAULT_GRADES)
@@ -562,8 +573,9 @@ def load_party(text):
     if lr is not None:
         lr.grades._by_key.clear()
         for key, value in resolved.items():
-            if key in lr.features:
-                lr.grade(key, value)
+            lr.grade(key, value)
+        if lr._prior_committee is not None:
+            lr._prior_grade_keys = frozenset(lr.grades.keys())
 
     d = json.loads(al_status())
     d["restored"] = matched
@@ -592,6 +604,8 @@ def al_status():
            "graded": len(human), "grades": counts,
            "graded_featurised": 0 if lr is None else lr.n_graded,
            "trained": bool(lr is not None and lr.committee is not None),
+           "train_mode": None if lr is None else lr.last_train_mode,
+           "will_fine_tune": bool(lr is not None and lr._should_fine_tune()),
            "can_train": False, "why_not": "", "score_terms": []}
     if lr is not None:
         ok, why = lr.can_train()

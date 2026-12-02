@@ -527,6 +527,8 @@ def describe(session, pull=True):
         "n_assumed": len(st.assumed),
         "assumed_grade": st.assumed_grade,
         "trained_on": lr.trained_on,
+        "train_mode": lr.last_train_mode,
+        "will_fine_tune": lr._should_fine_tune(),
         "ready": bool(lr.committee is not None),
         "can_train": ok,
         "why_not": why,
@@ -594,17 +596,28 @@ def load(session, path):
                 pass
     try:
         from . import viewdock_link as vl
+        exact_keys = set()
         by_name = {}
         for s in vl.rated_structures(session):
             cx_key = st.key_for(s)
+            exact_keys.add(cx_key)
             nm = cx_key.split("|", 1)[-1]
             by_name.setdefault(nm, []).append(cx_key)
+        for pk in prev.features:
+            exact_keys.add(pk)
+            nm = pk.split("|", 1)[-1]
+            if pk not in by_name.get(nm, ()):
+                by_name.setdefault(nm, []).append(pk)
         if by_name:
             remapped = {}
             used = set()
             for k, r in list(loaded.grades._by_key.items()):
-                head, sep, nm = str(k).partition("|")
-                if sep and head.isdigit() and nm in by_name:
+                if k in exact_keys:
+                    remapped[k] = r
+                    used.add(k)
+                    continue
+                _head, sep, nm = str(k).partition("|")
+                if sep and nm in by_name:
                     cand = next((ck for ck in by_name[nm] if ck not in used), None)
                     if cand is not None:
                         remapped[cand] = r
@@ -614,6 +627,10 @@ def load(session, path):
             loaded.grades._by_key = remapped
     except Exception:
         pass
+    # Keep prior-key tracking aligned with any remapped keys so Learner knows
+    # accurately how many of the loaded model's training poses are present here.
+    if loaded._prior_committee is not None:
+        loaded._prior_grade_keys = frozenset(loaded.grades.keys())
     # Preserve already-collected feature vectors (rewriting score slots to
     # match the loaded model's score_terms so predictions stay consistent).
     for k, vec in prev.features.items():
